@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; media-src subitor:; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:">
+    <title>Subitor</title>
+    <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+    <header class="barra">
+        <h1>Subitor</h1>
+        <span id="estadoPill" class="pill pill-free">FREE</span>
+        <span id="cuotaTexto" class="nota"></span>
+        <span class="spacer"></span>
+        <button id="btnAbrirProyecto" class="btn btn-sm" type="button" title="Abrir proyecto (.subito) [Ctrl + O]">Abrir Proyecto</button>
+        <button id="btnGuardarProyecto" class="btn btn-sm" type="button" title="Guardar proyecto (.subito) [Ctrl + S]">Guardar Proyecto</button>
+        <button id="btnAtajos" class="btn btn-sm" type="button" title="Ver atajos de teclado">Atajos ⌨️</button>
+        <button id="btnLicencia" class="btn btn-sm" type="button">Licencia Premium</button>
+    </header>
+
+    <main class="contenedor">
+        <!-- COLUMNA IZQUIERDA: VIDEO, IA Y ESTILOS -->
+        <section class="col-izq">
+            <!-- Barra superior: Medios y Transcripción IA -->
+            <div class="toolbar">
+                <div class="grupo-herramientas">
+                    <span class="grupo-label">Medios</span>
+                    <button id="btnImportar" class="btn btn-primario btn-sm" type="button">🎬 Importar Video</button>
+                    <button id="btnImportarSRT" class="btn btn-sm" type="button" title="Importar archivo .srt existente">Importar SRT</button>
+                </div>
+
+                <span class="sep"></span>
+
+                <div class="grupo-herramientas">
+                    <span class="grupo-label">Whisper IA</span>
+                    <button id="btnTranscribir" class="btn btn-sm" type="button" disabled>Transcribir</button>
+                    <button id="btnTraducir" class="btn btn-sm" type="button" disabled title="Re-transcribe el audio al inglés (--translate)">Traducir a inglés</button>
+                    
+                    <label class="campo">Modelo
+                        <select id="selModelo"></select>
+                    </label>
+                    <label class="campo">Idioma
+                        <select id="selIdioma">
+                            <option value="auto" selected>Auto</option>
+                            <option value="es">Español</option>
+                            <option value="en">Inglés</option>
+                            <option value="fr">Francés</option>
+                            <option value="de">Alemán</option>
+                            <option value="it">Italiano</option>
+                            <option value="pt">Portugués</option>
+                        </select>
+                    </label>
+                </div>
+            </div>
+
+            <!-- Progreso de transcripción -->
+            <div id="progresoWrap" class="progreso" hidden>
+                <div id="progresoBar" class="progreso-bar"></div>
+                <span id="progresoTxt" class="progreso-txt">0%</span>
+            </div>
+
+            <!-- Reproductor de video con preview -->
+            <div class="video-wrap">
+                <video id="videoPlayer" controls playsinline></video>
+                <div id="videoOverlay" class="overlay" hidden><div id="subTexto" class="sub-texto"></div></div>
+                <div id="avisoBinarios" class="aviso" hidden></div>
+            </div>
+
+            <!-- Barra inferior: Estilo ASS en vivo -->
+            <div class="toolbar panel-estilos">
+                <span class="grupo">Estilo ASS</span>
+                <label class="campo">Modo
+                    <select id="selModo">
+                        <option value="normal" selected>Normal</option>
+                        <option value="creepy">Creepy</option>
+                        <option value="tutorial">Tutorial</option>
+                        <option value="gameplay">Gameplay</option>
+                    </select>
+                </label>
+                <button id="btnEstiloModo" class="btn-mini" type="button" title="Restaurar valores del modo seleccionado">Reset</button>
+                <label class="campo">Plantilla
+                    <select id="selPlantilla">
+                        <option value="" selected>Horizontal (16:9)</option>
+                        <option value="vertical">Vertical (9:16)</option>
+                    </select>
+                </label>
+                <span class="sep"></span>
+                <label class="campo">Color
+                    <input id="colTexto" type="color" value="#ffffff" title="Color del texto">
+                </label>
+                <label class="campo">Borde
+                    <input id="colContorno" type="color" value="#000000" title="Color del contorno">
+                </label>
+                <label class="campo">Fuente
+                    <select id="selFuente"></select>
+                </label>
+                <label class="campo">Posición
+                    <select id="selPosicion">
+                        <option value="abajo" selected>Abajo</option>
+                        <option value="centro">Centro</option>
+                        <option value="arriba">Arriba</option>
+                    </select>
+                </label>
+            </div>
+        </section>
+
+        <!-- COLUMNA DERECHA: EDICIÓN, PISTAS Y EXPORTACIÓN -->
+        <section class="col-der">
+            <!-- Cabecera del panel: Pistas y Exportación -->
+            <div class="panel-titulo">
+                <h2>Subtítulos</h2>
+                <span id="tiempoActual" class="badge-tiempo">00:00.000</span>
+                <span class="spacer"></span>
+                <div class="grupo-herramientas">
+                    <label class="campo-inline">Pista:
+                        <select id="selPista" disabled>
+                            <option value="original">Original</option>
+                            <option value="traduccion">Traducción (EN)</option>
+                        </select>
+                    </label>
+                    <span class="sep"></span>
+                    <button id="btnExportarSRT" class="btn btn-sm" type="button" disabled title="Exportar la pista activa en formato SRT">SRT</button>
+                    <button id="btnExportarASS" class="btn btn-sm btn-premium" type="button" disabled title="Exportar la pista activa con estilo ASS (Premium)">ASS</button>
+                    <button id="btnDescargarTraduccion" class="btn btn-sm" type="button" disabled title="Descargar traducción en SRT">Trad. SRT</button>
+                    <button id="btnDescargarTraduccionASS" class="btn btn-sm btn-premium" type="button" disabled title="Descargar traducción con estilo ASS (Premium)">Trad. ASS</button>
+                </div>
+            </div>
+
+            <!-- Sincronización y Timeline -->
+            <div class="timeline-header">
+                <span class="nota">Arrastra los bordes de los bloques para sincronizar tiempos</span>
+                <span class="spacer"></span>
+                <button id="btnUsarInicio" class="btn-mini" type="button" title="Fijar inicio del subtítulo en la posición del playhead">Playhead ➔ Inicio</button>
+                <button id="btnUsarFin" class="btn-mini" type="button" title="Fijar fin del subtítulo en la posición del playhead">Playhead ➔ Fin</button>
+            </div>
+
+            <div id="timelineTrack" class="timeline"></div>
+
+            <div id="listaSubs" class="lista"></div>
+
+            <!-- Pie de edición: Herramientas de edición -->
+            <div class="panel-pie">
+                <div class="grupo-herramientas">
+                    <button id="btnSplit" class="btn-mini" type="button" title="Dividir subtítulo seleccionado en la posición del playhead">Dividir</button>
+                    <button id="btnMerge" class="btn-mini" type="button" title="Unir subtítulo seleccionado con el siguiente">Unir</button>
+                    <button id="btnAgregar" class="btn-mini" type="button" title="Añadir un nuevo bloque de subtítulo">Añadir</button>
+                    <button id="btnEliminar" class="btn-mini peligro" type="button" title="Eliminar el subtítulo seleccionado">Eliminar</button>
+                </div>
+                <span class="sep"></span>
+                <label class="campo-inline" title="Máximo de palabras por subtítulo; re-segmenta la lista actual">
+                    Palabras:
+                    <select id="selPalabras">
+                        <option value="0" selected>Sin límite</option>
+                        <option value="1">1</option>
+                        <option value="2">2</option>
+                        <option value="3">3</option>
+                        <option value="4">4</option>
+                        <option value="5">5</option>
+                        <option value="6">6</option>
+                        <option value="7">7</option>
+                        <option value="8">8</option>
+                        <option value="9">9</option>
+                        <option value="10">10</option>
+                    </select>
+                </label>
+                <span class="spacer"></span>
+                <span id="mensaje" class="nota mensaje-notif"></span>
+            </div>
+        </section>
+    </main>
+
+    <div id="licenciaModal" class="modal" hidden>
+        <div class="modal-caja">
+            <h3>Licencia Premium</h3>
+            <p id="licenciaTexto"></p>
+            <input id="inputCodigo" type="text" placeholder="SUBITOR-XXXX-XXXX-XXXX" autocomplete="off">
+            <div class="modal-acciones">
+                <button id="btnActivar" class="btn btn-primario" type="button">Activar</button>
+                <button id="btnCerrarLicencia" class="btn" type="button">Cerrar</button>
+            </div>
+            <small class="nota">Pago único. Sin suscripciones, sin anuncios, sin marca de agua.</small>
+        </div>
+    </div>
+
+    <div id="atajosModal" class="modal" hidden>
+        <div class="modal-caja">
+            <h3>Atajos de Teclado</h3>
+            <div class="tabla-atajos">
+                <div><span>Reproducir / Pausar video</span> <kbd>Espacio</kbd></div>
+                <div><span>Deshacer último cambio</span> <kbd>Ctrl + Z</kbd></div>
+                <div><span>Rehacer cambio</span> <kbd>Ctrl + Y</kbd></div>
+                <div><span>Dividir subtítulo en playhead</span> <kbd>Ctrl + D</kbd></div>
+                <div><span>Eliminar subtítulo</span> <kbd>Supr</kbd></div>
+                <div><span>Avanzar / Retroceder 1s (+Shift: 0.2s)</span> <kbd>← / →</kbd></div>
+                <div><span>Subtítulo anterior / siguiente</span> <kbd>↑ / ↓</kbd></div>
+                <div><span>Guardar proyecto (.subito)</span> <kbd>Ctrl + S</kbd></div>
+                <div><span>Abrir proyecto (.subito)</span> <kbd>Ctrl + O</kbd></div>
+            </div>
+            <div class="modal-acciones">
+                <button id="btnCerrarAtajos" class="btn" type="button">Entendido</button>
+            </div>
+        </div>
+    </div>
+
+    <script src="js/license.js"></script>
+    <script src="js/export.js"></script>
+    <script src="js/editor.js"></script>
+    <script src="js/timeline.js"></script>
+    <script src="js/player.js"></script>
+    <script src="js/preview.js"></script>
+    <script src="js/app.js"></script>
+</body>
+</html>
