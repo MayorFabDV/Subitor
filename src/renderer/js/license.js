@@ -22,8 +22,9 @@ window.App.subs = window.App.pistas[window.App.pistaActiva].subs;
 const $ = (id) => document.getElementById(id);
 
 const AppLicense = {
-    async refresh() {
+    async refresh(vigente = () => true) {
         const est = await window.subitor.getEstado();
+        if (!vigente()) return est;
         window.App.estado = est;
         this._render();
         return est;

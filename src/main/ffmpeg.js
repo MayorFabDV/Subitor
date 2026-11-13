@@ -1,45 +1,24 @@
 'use strict';
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
-
-// Referencia al proceso actual de extracción para poder cancelarlo desde el IPC.
-let procActual = null;
-let cancelado = false;
+const { ejecutarProceso, comprobarCancelacion } = require('./procesos');
 
 // Extrae audio de cualquier video/audio usando ffmpeg como subproceso (no se linkea: se invoca).
-function extraerAudio(ffmpegPath, entrada, salidaWav) {
-    return new Promise((resolve, reject) => {
+async function extraerAudio(ffmpegPath, entrada, salidaWav, { signal } = {}) {
+    try {
         const args = ['-y', '-i', entrada, '-vn', '-ac', '1', '-ar', '16000', '-c:a', 'pcm_s16le', salidaWav];
-        cancelado = false;
-        const proc = spawn(ffmpegPath, args, { windowsHide: true, shell: false });
-        procActual = proc;
-        let err = '';
-        proc.stderr.on('data', (d) => { err += d.toString(); });
-        proc.on('error', (e) => {
-            procActual = null;
-            reject(e);
-        });
-        proc.on('close', (code) => {
-            procActual = null;
-            if (cancelado) {
-                try { fs.unlinkSync(salidaWav); } catch (e) {}
-                reject(new Error('Transcripción cancelada.'));
-                return;
-            }
-            if (code === 0 && fs.existsSync(salidaWav)) resolve(salidaWav);
-            else reject(new Error('ffmpeg falló (código ' + code + '): ' + err.slice(-400)));
-        });
-    });
-}
-
-// Mata ffmpeg de inmediato si está extrayendo (fase previa a Whisper).
-function cancelar() {
-    if (procActual) {
-        cancelado = true;
-        procActual.kill('SIGKILL');
-        return { ok: true, enProceso: true };
+        const res = await ejecutarProceso(
+            () => spawn(ffmpegPath, args, { windowsHide: true, shell: false }), { signal }
+        );
+        comprobarCancelacion(signal);
+        if (res.codigo !== 0 || res.senal || !fs.existsSync(salidaWav)) {
+            throw new Error('ffmpeg falló (código ' + res.codigo + '): ' + res.stderr.slice(-400));
+        }
+        return salidaWav;
+    } catch (e) {
+        try { fs.unlinkSync(salidaWav); } catch (error) {}
+        throw e;
     }
-    return { ok: true, enProceso: false };
 }
 
 // Duración en segundos vía ffprobe.
@@ -54,4 +33,4 @@ function duracion(ffprobePath, videoPath) {
     return isFinite(parsed) && parsed > 0 ? parsed : 0;
 }
 
-module.exports = { extraerAudio, duracion, cancelar };
+module.exports = { extraerAudio, duracion };

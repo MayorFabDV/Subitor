@@ -1,7 +1,72 @@
 'use strict';
 
 let tiempoMsg = null;
-let transcribiendo = false;
+let operacionTranscripcion = null;
+let generacionDocumento = 0;
+let secuenciaTranscripcion = 0;
+const sesionTranscripcion = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+function contextoTranscripcionVigente(op) {
+    try {
+        return !!op && !op.obsoleta && op.documento === generacionDocumento &&
+            window.App.video === op.video && window.App.pistaActiva === op.activa &&
+            window.App.pistas[op.destino] === op.pista && op.pista.subs === op.subs &&
+            op.pista.base === op.base && mismaSegmentacion(op.subs, op.contenido);
+    } catch (e) {
+        return false;
+    }
+}
+
+function transcripcionVigente(op) {
+    return !!op && operacionTranscripcion === op && !op.cancelada && contextoTranscripcionVigente(op);
+}
+
+function desvincularProgreso(op) {
+    if (op && op.off) {
+        op.off();
+        op.off = null;
+    }
+}
+
+function limpiarControlesTranscripcion(op) {
+    if (operacionTranscripcion !== op) return;
+    $('btnTranscribir').textContent = 'Transcribir';
+    $('btnTraducir').textContent = 'Traducir al inglés';
+    $('progresoWrap').hidden = true;
+}
+
+function ajustarBotonesTranscripcion() {
+    const op = operacionTranscripcion;
+    if (!op) return;
+    $('btnTranscribir').disabled = op.obsoleta || op.cancelada || op.traducir;
+    $('btnTraducir').disabled = op.obsoleta || op.cancelada || !op.traducir;
+}
+
+function solicitarCancelacion(op) {
+    if (!op.cancelacion) {
+        op.cancelacion = (async () => {
+            try {
+                await window.subitor.cancelarTranscripcion(op.id);
+            } catch (e) {
+                if (operacionTranscripcion === op && contextoTranscripcionVigente(op)) {
+                    mensaje('No se pudo solicitar la cancelación: ' + e.message, true);
+                }
+            }
+        })();
+    }
+    return op.cancelacion;
+}
+
+function invalidarTranscripcion(nuevoDocumento = false) {
+    if (nuevoDocumento) generacionDocumento++;
+    const op = operacionTranscripcion;
+    if (!op || op.obsoleta) return;
+    op.obsoleta = true;
+    desvincularProgreso(op);
+    limpiarControlesTranscripcion(op);
+    solicitarCancelacion(op);
+    ajustarBotonesTranscripcion();
+}
 
 function mensaje(txt, error = false) {
     const el = $('mensaje');
@@ -55,6 +120,7 @@ function actualizarBotonTraducir() {
     const hayModelo = est.modelosPermitidos && est.modelosPermitidos.length > 0 && est.binariosOk.whisper;
     btn.disabled = !(hayVideo && hayModelo) || !!motivo;
     btn.title = motivo || 'Re-transcribe el audio al inglés (--translate) y llena la pista Traducción';
+    ajustarBotonesTranscripcion();
 }
 
 // "Palabras" = máximo de palabras por subtítulo (1-10; 0 = sin límite). Re-segmenta
@@ -103,11 +169,14 @@ async function init() {
             if (el) el.textContent = fmtHMS(t);
         },
         onSelect: (id) => window.AppEditor.select(id),
-        onEdit: (id, edge, t) => {
+        onDragStart: (id, edge) => window.AppEditor.iniciarEdicionTemporal(id, edge),
+        onDragEnd: (transaccion, cancelar) => window.AppEditor.finalizarEdicionTemporal(transaccion, cancelar),
+        onEdit: (id, edge, t, transaccion) => {
             const s = window.AppEditor.byId(id);
             if (!s) return;
             const nt = Number.isFinite(t) ? Math.min(Math.max(0, t), window.AppTimeline.total()) : t;
-            window.AppEditor.update(id, edge, nt);
+            if (transaccion) window.AppEditor.actualizarEdicionTemporal(transaccion, nt);
+            else window.AppEditor.update(id, edge, nt);
         },
     });
 
@@ -136,6 +205,8 @@ async function init() {
         selPista.addEventListener('change', () => {
             const val = selPista.value;
             if (window.App.pistas && window.App.pistas[val]) {
+                finalizarArrastrePendiente();
+                if (val !== window.App.pistaActiva) invalidarTranscripcion();
                 window.App.pistaActiva = val;
                 window.App.subs = window.App.pistas[val].subs;
                 window.App.selectedId = window.App.subs[0] ? window.App.subs[0].id : null;
@@ -148,7 +219,7 @@ async function init() {
     }
 
     $('btnSplit').addEventListener('click', () => {
-        window.AppEditor.split(window.App.current);
+        window.AppEditor.split(window.App.current, window.App.selectedId);
         refreshBotones();
     });
     $('btnMerge').addEventListener('click', () => {
@@ -198,8 +269,11 @@ async function init() {
 }
 
 async function importar() {
+    finalizarArrastrePendiente();
     const res = await window.subitor.importarVideo();
     if (!res || !res.ok) return;
+    finalizarArrastrePendiente();
+    invalidarTranscripcion(true);
     window.App.video = { url: res.url, ruta: res.ruta, nombre: res.nombre, dur: res.duracion || 0 };
     const videoEl = $('videoPlayer');
     videoEl.src = res.url;
@@ -220,6 +294,7 @@ async function importar() {
 }
 
 async function importarSRT() {
+    finalizarArrastrePendiente();
     try {
         const res = await window.subitor.importarSRT();
         if (!res || !res.ok) return;
@@ -228,7 +303,9 @@ async function importarSRT() {
             mensaje('El archivo SRT no contiene subtítulos válidos.', true);
             return;
         }
+        finalizarArrastrePendiente();
 
+        invalidarTranscripcion(true);
         const pista = window.App.pistaActiva || 'original';
         const target = window.App.pistas[pista];
         target.subs = res.subtitulos.map((s, i) => ({
@@ -258,17 +335,35 @@ async function importarSRT() {
 }
 
 async function transcribir(traducir) {
+    finalizarArrastrePendiente();
     // Si ya está procesando, el mismo botón actúa como Cancelar.
-    if (transcribiendo) {
-        try { await window.subitor.cancelarTranscripcion(); } catch (e) {}
+    if (operacionTranscripcion) {
+        const op = operacionTranscripcion;
+        op.cancelada = true;
+        desvincularProgreso(op);
+        if (contextoTranscripcionVigente(op)) mensaje('Cancelando transcripción...');
+        ajustarBotonesTranscripcion();
+        await solicitarCancelacion(op);
         return;
     }
 
-    transcribiendo = true;
+    if (!window.App.video) {
+        mensaje('Sin video cargado.', true);
+        return;
+    }
+    const destino = traducir ? 'traduccion' : 'original';
+    const pista = window.App.pistas[destino];
+    const op = {
+        id: `${sesionTranscripcion}-${++secuenciaTranscripcion}`,
+        documento: generacionDocumento, video: window.App.video,
+        activa: window.App.pistaActiva, destino, pista,
+        subs: pista.subs, base: pista.base, contenido: clonarSubs(pista.subs),
+        traducir: !!traducir, cancelada: false, obsoleta: false, off: null, cancelacion: null,
+    };
+    operacionTranscripcion = op;
     const btn = traducir ? $('btnTraducir') : $('btnTranscribir');
-    const otro = traducir ? $('btnTranscribir') : $('btnTraducir');
     btn.textContent = 'Cancelar';
-    if (otro) otro.disabled = true;
+    ajustarBotonesTranscripcion();
     const wrap = $('progresoWrap');
     const bar = $('progresoBar');
     const txt = $('progresoTxt');
@@ -276,21 +371,25 @@ async function transcribir(traducir) {
     bar.style.width = '0%';
     txt.textContent = '0%';
 
-    const off = window.subitor.onTranscribeProgress((p) => {
-        bar.style.width = p + '%';
-        txt.textContent = p + '%';
-    });
-
     try {
+        op.off = window.subitor.onTranscribeProgress((p) => {
+            if (!transcripcionVigente(op) || !Number.isFinite(p) || p < 0 || p > 100) return;
+            bar.style.width = p + '%';
+            txt.textContent = p + '%';
+        }, op.id);
         const res = await window.subitor.transcribir({
-            ruta: window.App.video.ruta,
+            operacionId: op.id,
+            ruta: op.video.ruta,
             modelo: $('selModelo').value,
             language: $('selIdioma').value,
             traducir,
         });
+        if (!transcripcionVigente(op)) return;
+        if (res.operacionId !== undefined && res.operacionId !== op.id) return;
         window.AppTiempos.validarSubtitulos(res.subtitulos);
-        const nombrePista = traducir ? 'traduccion' : 'original';
-        const p = window.App.pistas[nombrePista];
+        finalizarArrastrePendiente();
+        const nombrePista = op.destino;
+        const p = op.pista;
         p.subs = res.subtitulos.map((s, i) => ({
             id: i + 1,
             start: s.start,
@@ -309,7 +408,13 @@ async function transcribir(traducir) {
         window.AppEditor.render();
         window.AppTimeline.render();
         if (window.AppPreview) window.AppPreview.refresh();
-        await window.AppLicense.refresh();
+        // El contexto autorizado pasa a ser el resultado que acabamos de aplicar.
+        op.activa = nombrePista;
+        op.subs = p.subs;
+        op.base = p.base;
+        op.contenido = clonarSubs(p.subs);
+        await window.AppLicense.refresh(() => transcripcionVigente(op));
+        if (!transcripcionVigente(op)) return;
         actualizarBotonTraducir();
         const selP = $('selPista');
         if (selP) selP.value = nombrePista;
@@ -317,24 +422,29 @@ async function transcribir(traducir) {
         const resumen = traducir ? `Traducción lista: ${window.App.subs.length} subtítulos` : `Transcripción lista: ${window.App.subs.length} subtítulos`;
         mensaje(res.aviso ? `${resumen} · ${res.aviso}` : resumen, !!res.aviso);
     } catch (e) {
+        if (operacionTranscripcion !== op || !contextoTranscripcionVigente(op)) return;
         const msg = (e && e.message) || '';
-        if (/cancelad/i.test(msg)) {
+        if (op.cancelada || /cancelad/i.test(msg)) {
             mensaje('Transcripción cancelada.');
         } else {
             mensaje('Error: ' + msg, true);
             if (/cuota/i.test(msg)) abrirLicencia();
         }
     } finally {
-        transcribiendo = false;
-        btn.textContent = traducir ? 'Traducir al inglés' : 'Transcribir';
-        if (otro) otro.disabled = false;
-        off();
-        wrap.hidden = true;
-        refreshBotones();
+        desvincularProgreso(op);
+        // No permitir que una cancelación pendiente alcance una petición posterior.
+        if (op.cancelacion) await op.cancelacion;
+        if (operacionTranscripcion === op) {
+            if (op.cancelada && contextoTranscripcionVigente(op)) mensaje('Transcripción cancelada.');
+            limpiarControlesTranscripcion(op);
+            operacionTranscripcion = null;
+            refreshBotones();
+        }
     }
 }
 
 async function exportarSRT() {
+    finalizarArrastrePendiente();
     try {
         const r = await window.AppExport.srt();
         if (r && r.ok) mensaje('SRT exportado: ' + r.ruta);
@@ -344,6 +454,7 @@ async function exportarSRT() {
 }
 
 async function exportarSRTTraduccion() {
+    finalizarArrastrePendiente();
     try {
         const r = await window.AppExport.srtTraduccion();
         if (r && r.ok) mensaje('SRT (traducción) exportado: ' + r.ruta);
@@ -353,6 +464,7 @@ async function exportarSRTTraduccion() {
 }
 
 async function exportarASSTraduccion() {
+    finalizarArrastrePendiente();
     try {
         const r = await window.AppExport.assTraduccion();
         if (r && r.ok) mensaje('ASS (traducción) exportado: ' + r.ruta);
@@ -363,6 +475,7 @@ async function exportarASSTraduccion() {
 }
 
 async function exportarASS() {
+    finalizarArrastrePendiente();
     try {
         const r = await window.AppExport.ass();
         if (r && r.ok) mensaje('ASS exportado: ' + r.ruta);
@@ -410,6 +523,7 @@ async function activarCodigo() {
 
 // ============================ PROYECTOS (.subito) ============================
 async function guardarProyecto() {
+    finalizarArrastrePendiente();
     try {
         window.AppTiempos.validarPistas(window.App.pistas);
         const base = window.App.video ? window.App.video.nombre.replace(/\.[^.]+$/, '') : 'subtitulos';
@@ -441,6 +555,7 @@ async function guardarProyecto() {
 }
 
 async function abrirProyecto() {
+    finalizarArrastrePendiente();
     try {
         const res = await window.subitor.abrirProyecto();
         if (!res || !res.ok) return;
@@ -450,6 +565,8 @@ async function abrirProyecto() {
             return;
         }
         window.AppTiempos.validarPistas(data.pistas);
+        finalizarArrastrePendiente();
+        invalidarTranscripcion(true);
 
         // Cargar video si está disponible
         if (res.videoInfo && data.video) {
@@ -557,7 +674,7 @@ function setupAtajosTeclado() {
         // Dividir subtítulo: Ctrl + D o Ctrl + K
         if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'd' || e.key.toLowerCase() === 'k')) {
             e.preventDefault();
-            window.AppEditor.split(window.App.current);
+            window.AppEditor.split(window.App.current, window.App.selectedId);
             refreshBotones();
             return;
         }

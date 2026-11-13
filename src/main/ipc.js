@@ -3,9 +3,12 @@ const { ipcMain, dialog, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const tiempos = require('../shared/timestamps');
+const { crearTrabajo } = require('./procesos');
 
 function register(deps) {
     const { paths, bins, ffmpeg, whisper, license, quota, registrarVideo, ass } = deps;
+    let trabajoActivo = null;
+    const operacionesUsadas = new WeakMap();
 
     ipcMain.handle('subitor:import', async (event) => {
         const win = BrowserWindow.fromWebContents(event.sender);
@@ -98,6 +101,8 @@ function register(deps) {
     ipcMain.handle('subitor:get-estado', () => estadoCompleto(deps));
 
     ipcMain.handle('subitor:transcribe', async (event, opts = {}) => {
+        if (trabajoActivo) throw new Error('Ya hay una transcripción en curso. Espera a que termine o cancélala.');
+        const operacionId = typeof opts.operacionId === 'string' && opts.operacionId ? opts.operacionId : undefined;
         const videoPath = opts.ruta || opts.videoPath;
         if (!videoPath) throw Object.assign(new Error('Sin video cargado'), { codigo: 'SIN_VIDEO' });
         if (!bins.whisper) throw Object.assign(new Error('whisper-cli.exe no encontrado. Ejecuta scripts/sync-binaries.ps1'), { codigo: 'SIN_BINARIOS' });
@@ -115,20 +120,32 @@ function register(deps) {
             ? 'El modelo elegido es solo inglés: Whisper no puede traducir. Usa uno multilingüe (ggml-small.bin).'
             : null;
 
-        const wav = path.join(paths.dirTemp(), `audio-${Date.now()}.wav`);
-        await ffmpeg.extraerAudio(bins.ffmpeg, videoPath, wav);
-
-        const premium = license.isPremium();
-        // NOTA: la cuota se consume antes de lanzar whisper. Si whisper falla después,
-        // el slot ya está gastado. Es un trade-off consciente (evita reintentos abusivos).
-        const q = quota.consumir(premium);
-        if (!q.ok) {
-            try { fs.unlinkSync(wav); } catch (e) {}
-            throw Object.assign(new Error(`Cuota diaria superada (${q.usadas}/${q.limiteDiario}). Premium desbloquea transcripciones ilimitadas.`), { codigo: 'CUOTA_DIARIA' });
+        if (operacionId !== undefined) {
+            const usadas = operacionesUsadas.get(event.sender) || new Set();
+            if (usadas.has(operacionId)) throw new Error('El identificador de operación ya fue utilizado.');
+            usadas.add(operacionId);
+            operacionesUsadas.set(event.sender, usadas);
         }
-
+        const trabajo = Object.assign(crearTrabajo(), { operacionId, emisor: event.sender });
+        // Reservar antes del primer await: incluso IPC directo queda serializado.
+        trabajoActivo = trabajo;
+        let wav = null;
+        let srtPrevisto = null;
         let srtTmp = null;
         try {
+            wav = path.join(paths.dirTemp(), `audio-${trabajo.id}.wav`);
+            srtPrevisto = wav.slice(0, -4) + '-sub.srt';
+            trabajo.comprobar();
+            await ffmpeg.extraerAudio(bins.ffmpeg, videoPath, wav, { signal: trabajo.signal });
+            trabajo.comprobar();
+
+            const premium = license.isPremium();
+            // Se mantiene el consumo previo a Whisper, sin reembolso si luego falla.
+            const q = quota.consumir(premium);
+            if (!q.ok) {
+                throw Object.assign(new Error(`Cuota diaria superada (${q.usadas}/${q.limiteDiario}). Premium desbloquea transcripciones ilimitadas.`), { codigo: 'CUOTA_DIARIA' });
+            }
+            trabajo.comprobar();
             const resultado = await whisper.transcribir({
                 whisperExe: bins.whisper,
                 modeloPath: modelo,
@@ -136,14 +153,23 @@ function register(deps) {
                 language: opts.language || 'auto',
                 maxChars: opts.maxChars || 42,
                 traducir,
-                onProgress: (p) => { event.sender.send('subitor:transcribe-progress', p); },
+                signal: trabajo.signal,
+                onProgress: (p) => {
+                    if (trabajoActivo !== trabajo || trabajo.signal.aborted) return;
+                    if (typeof event.sender.isDestroyed === 'function' && event.sender.isDestroyed()) return;
+                    event.sender.send('subitor:transcribe-progress', operacionId === undefined ? p : { operacionId, progreso: p });
+                },
             });
             srtTmp = resultado.srtPath;
+            trabajo.comprobar();
             tiempos.validarSubtitulos(resultado.subtitulos);
-            return { ok: true, subtitulos: resultado.subtitulos, srt: resultado.srtPath, cuota: q, traducido: traducir, aviso };
+            return { ok: true, subtitulos: resultado.subtitulos, srt: resultado.srtPath, cuota: q, traducido: traducir, aviso,
+                ...(operacionId === undefined ? {} : { operacionId }) };
         } finally {
-            try { fs.unlinkSync(wav); } catch (e) {}
-            if (srtTmp) try { fs.unlinkSync(srtTmp); } catch (e) {}
+            for (const ruta of new Set([wav, srtPrevisto, srtTmp])) {
+                if (ruta) try { fs.unlinkSync(ruta); } catch (e) {}
+            }
+            if (trabajoActivo === trabajo) trabajoActivo = null;
         }
     });
 
@@ -198,10 +224,15 @@ function register(deps) {
     // Misma función que usa el export: garantiza "lo que ves es lo que se exporta".
     ipcMain.handle('subitor:resolver-estilo', (_event, opts) => ass.resolverEstilo(opts || {}));
 
-    ipcMain.handle('subitor:cancel-transcribe', () => {
-        whisper.cancelar();
-        ffmpeg.cancelar();
-        return { ok: true };
+    ipcMain.handle('subitor:cancel-transcribe', (event, opts = {}) => {
+        const trabajo = trabajoActivo;
+        if (!trabajo) return { ok: true, enProceso: false };
+        if (!opts || typeof opts.operacionId !== 'string' || !opts.operacionId ||
+            trabajo.operacionId !== opts.operacionId || trabajo.emisor !== event.sender) {
+            return { ok: false, enProceso: false, error: 'La cancelación no corresponde al trabajo activo.' };
+        }
+        trabajo.cancelar();
+        return { ok: true, enProceso: true };
     });
 }
 

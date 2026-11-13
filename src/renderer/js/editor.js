@@ -25,14 +25,20 @@ function clonarSubs(lista) {
     return (lista || []).map((s) => ({ id: s.id, start: s.start, end: s.end, text: s.text }));
 }
 
+function mismaSegmentacion(a, b) {
+    // Los IDs pueden renumerarse sin que cambien el texto ni los intervalos.
+    return a.length === b.length && a.every((s, i) =>
+        s.start === b[i].start && s.end === b[i].end && s.text === b[i].text
+    );
+}
+
 function generarIdSubtitulo() {
     for (const s of window.App.subs) siguienteId = Math.max(siguienteId, s.id + 1);
     return siguienteId++;
 }
 
 // Cada objeto de pista conserva sus pilas; reemplazarlo inicia un historial nuevo.
-function historialActual() {
-    const pista = pistaActual();
+function historialActual(pista = pistaActual()) {
     let historial = historiales.get(pista);
     if (!historial) {
         historial = { undo: [], redo: [] };
@@ -41,16 +47,27 @@ function historialActual() {
     return historial;
 }
 
+function finalizarArrastrePendiente() {
+    if (window.AppTimeline && typeof window.AppTimeline.finalizarArrastre === 'function') {
+        window.AppTimeline.finalizarArrastre();
+    }
+}
+
+function registrarEstadoUndo(pista, estado) {
+    const historial = historialActual(pista);
+    historial.undo.push(estado);
+    if (historial.undo.length > MAX_HISTORIAL) historial.undo.shift();
+    historial.redo = [];
+}
+
 function guardarEstadoUndo() {
+    finalizarArrastrePendiente();
     if (!estadoTemporalValido({ subs: window.App.subs, base: getBase() })) return false;
-    const historial = historialActual();
-    historial.undo.push({
+    registrarEstadoUndo(pistaActual(), {
         subs: clonarSubs(window.App.subs),
         base: getBase() ? clonarSubs(getBase()) : null,
         selectedId: window.App.selectedId,
     });
-    if (historial.undo.length > MAX_HISTORIAL) historial.undo.shift();
-    historial.redo = [];
     return true;
 }
 
@@ -94,7 +111,7 @@ const AppEditor = {
             const inStart = this._inputT('start', s);
             const inEnd = this._inputT('end', s);
             const inText = this._inputText(s);
-            const btnSplit = this._btn('Dividir', () => this.split(s.id));
+            const btnSplit = this._btn('Dividir', () => this.split(s.start + (s.end - s.start) / 2, s.id));
             const btnMerge = this._btn('Unir', () => this.mergeNext(s.id));
             const btnDel = this._btn('X', () => this.remove(s.id), 'peligro');
 
@@ -144,6 +161,7 @@ const AppEditor = {
     },
 
     select(id) {
+        finalizarArrastrePendiente();
         window.App.selectedId = id;
         this.render();
         if (window.AppTimeline) window.AppTimeline.render();
@@ -151,6 +169,53 @@ const AppEditor = {
 
     byId(id) {
         return window.App.subs.find((s) => s.id === id) || null;
+    },
+
+    iniciarEdicionTemporal(id, campo) {
+        const subtitulo = this.byId(id);
+        if (!subtitulo || !['start', 'end'].includes(campo)) return null;
+        if (!estadoTemporalValido({ subs: window.App.subs, base: getBase() })) return null;
+        return {
+            pista: pistaActual(), subs: window.App.subs, subtitulo, campo,
+            valorInicial: subtitulo[campo], baseOriginal: getBase(), cerrada: false,
+            estado: {
+                subs: clonarSubs(window.App.subs),
+                base: getBase() ? clonarSubs(getBase()) : null,
+                selectedId: window.App.selectedId,
+            },
+        };
+    },
+
+    actualizarEdicionTemporal(transaccion, tiempo) {
+        if (!transaccion || transaccion.cerrada || pistaActual() !== transaccion.pista ||
+            window.App.subs !== transaccion.subs || transaccion.pista.subs !== transaccion.subs) return false;
+        const { subtitulo, campo } = transaccion;
+        if (subtitulo[campo] === tiempo) return false;
+        return this.update(subtitulo.id, campo, tiempo, false);
+    },
+
+    finalizarEdicionTemporal(transaccion, cancelar = false) {
+        if (!transaccion || transaccion.cerrada) return false;
+        transaccion.cerrada = true;
+        const { pista, subs, subtitulo, campo, valorInicial, baseOriginal, estado } = transaccion;
+        // Una carga puede haber sustituido el contenido: nunca restaurar encima de ella.
+        if (pista.subs !== subs || !subs.includes(subtitulo)) return false;
+        const cambiado = subtitulo[campo] !== valorInicial;
+        if (cancelar || !cambiado) {
+            subtitulo[campo] = valorInicial;
+            pista.base = baseOriginal;
+            if (pistaActual() === pista && window.App.subs === subs) {
+                window.App.selectedId = estado.selectedId;
+                if (cambiado) {
+                    if (window.AppTimeline) window.AppTimeline.render();
+                    if (window.AppPreview) window.AppPreview.refresh();
+                }
+            }
+            return false;
+        }
+        if (!estadoTemporalValido({ subs, base: pista.base })) return false;
+        registrarEstadoUndo(pista, estado);
+        return true;
     },
 
     update(id, campo, valor, guardarUndo = true) {
@@ -169,12 +234,12 @@ const AppEditor = {
         if (window.AppPreview) window.AppPreview.refresh();
     },
 
-    split(playhead) {
-        const s = this.byId(window.App.selectedId);
+    split(tiempo, id = window.App.selectedId) {
+        const s = this.byId(id);
         if (!s) return;
         if (!comprobarTiempos(() => {
-            window.AppTiempos.validarIntervalo(s.start, playhead);
-            window.AppTiempos.validarIntervalo(playhead, s.end);
+            window.AppTiempos.validarIntervalo(s.start, tiempo);
+            window.AppTiempos.validarIntervalo(tiempo, s.end);
         })) return false;
         if (!guardarEstadoUndo()) return false;
         setBase(null);
@@ -183,8 +248,8 @@ const AppEditor = {
         const texto1 = palabras.slice(0, mitad).join(' ');
         const texto2 = palabras.slice(mitad).join(' ');
         const nuevoEnd = s.end;
-        s.end = playhead;
-        const nuevo = { id: generarIdSubtitulo(), start: playhead, end: nuevoEnd, text: texto2 };
+        s.end = tiempo;
+        const nuevo = { id: generarIdSubtitulo(), start: tiempo, end: nuevoEnd, text: texto2 };
         const i = window.App.subs.indexOf(s);
         window.App.subs.splice(i + 1, 0, nuevo);
         s.text = texto1;
@@ -209,6 +274,7 @@ const AppEditor = {
     // Fija la lista actual como base canónica (sin límite de palabras). Se llama al
     // transcribir/importar; a partir de ahí `limitarPalabras` re-segmenta desde aquí.
     fijarBase() {
+        finalizarArrastrePendiente();
         if (!comprobarTiempos(() => window.AppTiempos.validarSubtitulos(window.App.subs))) return false;
         setBase(clonarSubs(window.App.subs));
     },
@@ -225,6 +291,7 @@ const AppEditor = {
     // caracteres (más fiel que contar palabras de longitud variable). Con ediciones
     // manuales (base = null) se recalcula sobre lo que hay: ya no recompone.
     limitarPalabras(maxPalabras) {
+        finalizarArrastrePendiente();
         const max = Math.floor(Number(maxPalabras) || 0);
         const origen = getBase() || window.App.subs;
         if (!origen.length) return false;
@@ -232,12 +299,13 @@ const AppEditor = {
 
         if (max < 1) {
             if (!getBase()) return false; // no hay base que recomponer
+            const nuevas = clonarSubs(getBase());
+            if (mismaSegmentacion(nuevas, window.App.subs)) return false;
             if (!guardarEstadoUndo()) return false;
-            setSubs(clonarSubs(getBase()));
+            setSubs(nuevas);
             return this._repintarSubs();
         }
 
-        let cambiado = false;
         const nuevas = [];
         for (const s of origen) {
             const palabras = String(s.text || '').trim().split(/\s+/).filter(Boolean);
@@ -245,7 +313,6 @@ const AppEditor = {
                 nuevas.push({ id: s.id, start: s.start, end: s.end, text: s.text });
                 continue;
             }
-            cambiado = true;
             const nTrozos = Math.ceil(palabras.length / max);
             const porTrozo = Math.ceil(palabras.length / nTrozos);
             const trozos = [];
@@ -267,8 +334,8 @@ const AppEditor = {
                 t0 = fin;
             });
         }
-        if (!cambiado) return false;
         if (!comprobarTiempos(() => window.AppTiempos.validarSubtitulos(nuevas))) return false;
+        if (mismaSegmentacion(nuevas, window.App.subs)) return false;
         if (!guardarEstadoUndo()) return false;
         setSubs(nuevas);
         return this._repintarSubs();
@@ -330,6 +397,7 @@ const AppEditor = {
     },
 
     undo() {
+        finalizarArrastrePendiente();
         const historial = historialActual();
         if (!historial.undo.length) return false;
         const prev = historial.undo[historial.undo.length - 1];
@@ -345,6 +413,7 @@ const AppEditor = {
     },
 
     redo() {
+        finalizarArrastrePendiente();
         const historial = historialActual();
         if (!historial.redo.length) return false;
         const sig = historial.redo[historial.redo.length - 1];
@@ -360,6 +429,7 @@ const AppEditor = {
     },
 
     limpiarHistorial() {
+        finalizarArrastrePendiente();
         historiales.delete(pistaActual());
     },
 };
