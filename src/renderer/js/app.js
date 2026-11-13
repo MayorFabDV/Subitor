@@ -106,10 +106,8 @@ async function init() {
         onEdit: (id, edge, t) => {
             const s = window.AppEditor.byId(id);
             if (!s) return;
-            let nt = Math.min(Math.max(0, t), window.AppTimeline.total());
-            if (edge === 'start') nt = Math.min(nt, s.end - 0.3);
-            else nt = Math.max(nt, s.start + 0.3);
-            window.AppEditor.update(id, edge, Math.round(nt * 1000) / 1000);
+            const nt = Number.isFinite(t) ? Math.min(Math.max(0, t), window.AppTimeline.total()) : t;
+            window.AppEditor.update(id, edge, nt);
         },
     });
 
@@ -166,11 +164,11 @@ async function init() {
         refreshBotones();
     });
     $('btnUsarInicio').addEventListener('click', () => {
-        window.AppEditor.update(window.App.selectedId, 'start', Math.round(window.App.current * 1000) / 1000);
+        window.AppEditor.update(window.App.selectedId, 'start', window.App.current);
         refreshBotones();
     });
     $('btnUsarFin').addEventListener('click', () => {
-        window.AppEditor.update(window.App.selectedId, 'end', Math.round(window.App.current * 1000) / 1000);
+        window.AppEditor.update(window.App.selectedId, 'end', window.App.current);
         refreshBotones();
     });
 
@@ -225,6 +223,7 @@ async function importarSRT() {
     try {
         const res = await window.subitor.importarSRT();
         if (!res || !res.ok) return;
+        window.AppTiempos.validarSubtitulos(res.subtitulos);
         if (!res.subtitulos || res.subtitulos.length === 0) {
             mensaje('El archivo SRT no contiene subtítulos válidos.', true);
             return;
@@ -289,9 +288,10 @@ async function transcribir(traducir) {
             language: $('selIdioma').value,
             traducir,
         });
+        window.AppTiempos.validarSubtitulos(res.subtitulos);
         const nombrePista = traducir ? 'traduccion' : 'original';
         const p = window.App.pistas[nombrePista];
-        p.subs = (res.subtitulos || []).map((s, i) => ({
+        p.subs = res.subtitulos.map((s, i) => ({
             id: i + 1,
             start: s.start,
             end: s.end,
@@ -302,6 +302,7 @@ async function transcribir(traducir) {
         window.App.subs = p.subs;
         window.AppEditor.reasignarIds();
         window.AppEditor.fijarBase();
+        window.AppEditor.limpiarHistorial();
         window.App.selectedId = window.App.subs[0] ? window.App.subs[0].id : null;
         const limitePalabras = parseInt($('selPalabras').value, 10) || 0;
         if (limitePalabras > 0) window.AppEditor.limitarPalabras(limitePalabras);
@@ -410,6 +411,7 @@ async function activarCodigo() {
 // ============================ PROYECTOS (.subito) ============================
 async function guardarProyecto() {
     try {
+        window.AppTiempos.validarPistas(window.App.pistas);
         const base = window.App.video ? window.App.video.nombre.replace(/\.[^.]+$/, '') : 'subtitulos';
         const payload = {
             version: 1,
@@ -447,6 +449,7 @@ async function abrirProyecto() {
             mensaje('Formato de proyecto inválido.', true);
             return;
         }
+        window.AppTiempos.validarPistas(data.pistas);
 
         // Cargar video si está disponible
         if (res.videoInfo && data.video) {

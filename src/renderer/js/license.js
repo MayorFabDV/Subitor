@@ -17,6 +17,7 @@ window.App = {
     selectedId: null,
     current: 0,          // playhead (seg)
 };
+window.App.subs = window.App.pistas[window.App.pistaActiva].subs;
 
 const $ = (id) => document.getElementById(id);
 

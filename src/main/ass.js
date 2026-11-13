@@ -1,4 +1,5 @@
 'use strict';
+const tiempos = require('../shared/timestamps');
 
 // Motor SRT->ASS (port JS de backend/modules/generar_ass.py de Loquendo Studio).
 // ASS es el producto premium de Subitor; este módulo es el corazón exportable.
@@ -8,10 +9,11 @@
 // lo que el usuario ve sobre el video es exactamente lo que se exporta.
 
 function formatearTiempoAss(segundos) {
-    const horas = Math.floor(segundos / 3600);
-    const minutos = Math.floor((segundos % 3600) / 60);
-    const segs = Math.floor(segundos % 60);
-    const centesimas = Math.floor((segundos % 1) * 100);
+    const unidades = tiempos.unidadesDeTiempo(segundos, 100);
+    const horas = Math.floor(unidades / 360000);
+    const minutos = Math.floor((unidades % 360000) / 6000);
+    const segs = Math.floor((unidades % 6000) / 100);
+    const centesimas = unidades % 100;
     return `${horas}:${String(minutos).padStart(2, '0')}:${String(segs).padStart(2, '0')}.${String(centesimas).padStart(2, '0')}`;
 }
 
@@ -213,6 +215,7 @@ function estilos() {
 // segmentos: [{ start (s), end (s), text }] | modo: normal|creepy|tutorial|gameplay
 // overrides: { color, colorContorno, fuente, posicion } tal cual los da la UI
 function generar(subs, { modo = 'normal', plantilla: nombrePlantilla, overrides, titulo = 'Subitor', limpiar = false } = {}) {
+    tiempos.validarSubtitulos(subs);
     const estilo = resolverEstilo({ modo, plantilla: nombrePlantilla, overrides });
     const salida = [];
 
@@ -241,6 +244,7 @@ function generar(subs, { modo = 'normal', plantilla: nombrePlantilla, overrides,
         const texto = String(s.text || '').trim();
         if (!texto) continue;
         const textoFinal = limpiar ? limpiarRepeticiones(texto) : texto;
+        tiempos.validarIntervaloExportable(s.start, s.end, 100);
         const inicio = formatearTiempoAss(s.start);
         const fin = formatearTiempoAss(s.end);
         salida.push(`Dialogue: 0,${inicio},${fin},Default,,0,0,0,,${aplicarEfectos(textoFinal, estilo)}`);

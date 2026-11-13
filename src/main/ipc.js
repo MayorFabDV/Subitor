@@ -2,6 +2,7 @@
 const { ipcMain, dialog, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const tiempos = require('../shared/timestamps');
 
 function register(deps) {
     const { paths, bins, ffmpeg, whisper, license, quota, registrarVideo, ass } = deps;
@@ -45,6 +46,7 @@ function register(deps) {
     });
 
     ipcMain.handle('subitor:guardar-proyecto', async (event, datos) => {
+        tiempos.validarPistas(datos && datos.pistas);
         const win = BrowserWindow.fromWebContents(event.sender);
         const sugerido = (datos && datos.nombreBase) ? datos.nombreBase + '.subito' : 'proyecto.subito';
         const res = await dialog.showSaveDialog(win, {
@@ -74,6 +76,7 @@ function register(deps) {
         try {
             const raw = fs.readFileSync(ruta, 'utf8');
             const data = JSON.parse(raw);
+            tiempos.validarPistas(data && data.pistas);
             let urlVideo = null;
             let durVideo = 0;
             if (data.video && data.video.ruta && fs.existsSync(data.video.ruta)) {
@@ -136,6 +139,7 @@ function register(deps) {
                 onProgress: (p) => { event.sender.send('subitor:transcribe-progress', p); },
             });
             srtTmp = resultado.srtPath;
+            tiempos.validarSubtitulos(resultado.subtitulos);
             return { ok: true, subtitulos: resultado.subtitulos, srt: resultado.srtPath, cuota: q, traducido: traducir, aviso };
         } finally {
             try { fs.unlinkSync(wav); } catch (e) {}
@@ -147,6 +151,7 @@ function register(deps) {
     ipcMain.handle('subitor:guardar-texto', async (event, { contenido, nombre }) => {
         const win = BrowserWindow.fromWebContents(event.sender);
         const ext = path.extname(nombre || '').replace('.', '') || 'txt';
+        if (ext.toLowerCase() === 'srt') whisper.parsearSrt(contenido);
         const res = await dialog.showSaveDialog(win, {
             title: 'Guardar subtítulos',
             defaultPath: nombre || `subtitulos.${ext}`,

@@ -2,21 +2,56 @@
 
 let siguienteId = 1;
 const MAX_HISTORIAL = 50;
-let pilaUndo = [];
-let pilaRedo = [];
+const historiales = new WeakMap();
+
+function comprobarTiempos(validar) {
+    try {
+        validar();
+        return true;
+    } catch (e) {
+        if (typeof mensaje === 'function') mensaje(e.message, true);
+        return false;
+    }
+}
+
+function estadoTemporalValido(estado) {
+    return comprobarTiempos(() => {
+        window.AppTiempos.validarSubtitulos(estado.subs);
+        if (estado.base != null) window.AppTiempos.validarSubtitulos(estado.base, 'Base');
+    });
+}
 
 function clonarSubs(lista) {
     return (lista || []).map((s) => ({ id: s.id, start: s.start, end: s.end, text: s.text }));
 }
 
+function generarIdSubtitulo() {
+    for (const s of window.App.subs) siguienteId = Math.max(siguienteId, s.id + 1);
+    return siguienteId++;
+}
+
+// Cada objeto de pista conserva sus pilas; reemplazarlo inicia un historial nuevo.
+function historialActual() {
+    const pista = pistaActual();
+    let historial = historiales.get(pista);
+    if (!historial) {
+        historial = { undo: [], redo: [] };
+        historiales.set(pista, historial);
+    }
+    return historial;
+}
+
 function guardarEstadoUndo() {
-    pilaUndo.push({
+    if (!estadoTemporalValido({ subs: window.App.subs, base: getBase() })) return false;
+    const historial = historialActual();
+    historial.undo.push({
         subs: clonarSubs(window.App.subs),
         base: getBase() ? clonarSubs(getBase()) : null,
         selectedId: window.App.selectedId,
     });
-    if (pilaUndo.length > MAX_HISTORIAL) pilaUndo.shift();
-    pilaRedo = [];
+    if (historial.undo.length > MAX_HISTORIAL) historial.undo.shift();
+    historial.redo = [];
+    return true;
 }
 
 // La base de palabras vive POR PISTA (window.App.pistas[...].base), no en un global: así
@@ -78,12 +113,9 @@ const AppEditor = {
         input.type = 'text';
         input.value = s[campo].toFixed(3);
         input.addEventListener('change', () => {
-            const t = parseFloat(input.value);
-            let total = window.AppTimeline ? window.AppTimeline.total() : Number.MAX_SAFE_INTEGER;
-            let nc = isNaN(t) ? s[campo] : Math.min(Math.max(0, t), total);
-            if (campo === 'start') nc = Math.min(nc, s.end - 0.3);
-            else nc = Math.max(nc, s.start + 0.3);
-            this.update(s.id, campo, nc);
+            const valor = input.value.trim();
+            this.update(s.id, campo, valor === '' ? NaN : Number(valor));
+            input.value = String(s[campo]);
         });
         return input;
     },
@@ -124,8 +156,12 @@ const AppEditor = {
     update(id, campo, valor, guardarUndo = true) {
         const s = this.byId(id);
         if (!s) return;
+        if (!comprobarTiempos(() => window.AppTiempos.validarIntervalo(
+            campo === 'start' ? valor : s.start,
+            campo === 'end' ? valor : s.end
+        ))) return false;
         if (guardarUndo && (campo !== 'text' || s.text !== valor)) {
-            guardarEstadoUndo();
+            if (!guardarEstadoUndo()) return false;
         }
         setBase(null);
         s[campo] = campo === 'text' ? String(valor) : valor;
@@ -135,8 +171,12 @@ const AppEditor = {
 
     split(playhead) {
         const s = this.byId(window.App.selectedId);
-        if (!s || playhead <= s.start + 0.3 || playhead >= s.end - 0.3) return;
-        guardarEstadoUndo();
+        if (!s) return;
+        if (!comprobarTiempos(() => {
+            window.AppTiempos.validarIntervalo(s.start, playhead);
+            window.AppTiempos.validarIntervalo(playhead, s.end);
+        })) return false;
+        if (!guardarEstadoUndo()) return false;
         setBase(null);
         const palabras = s.text.trim().split(/\s+/);
         const mitad = Math.ceil(palabras.length / 2);
@@ -144,7 +184,7 @@ const AppEditor = {
         const texto2 = palabras.slice(mitad).join(' ');
         const nuevoEnd = s.end;
         s.end = playhead;
-        const nuevo = { id: siguienteId++, start: playhead, end: nuevoEnd, text: texto2 };
+        const nuevo = { id: generarIdSubtitulo(), start: playhead, end: nuevoEnd, text: texto2 };
         const i = window.App.subs.indexOf(s);
         window.App.subs.splice(i + 1, 0, nuevo);
         s.text = texto1;
@@ -157,7 +197,8 @@ const AppEditor = {
         const i = window.App.subs.indexOf(s);
         const sig = window.App.subs[i + 1];
         if (!sig) return;
-        guardarEstadoUndo();
+        if (!comprobarTiempos(() => window.AppTiempos.validarIntervalo(s.start, sig.end))) return false;
+        if (!guardarEstadoUndo()) return false;
         setBase(null);
         s.text = (s.text.trim() + ' ' + sig.text.trim()).trim();
         s.end = sig.end;
@@ -168,6 +209,7 @@ const AppEditor = {
     // Fija la lista actual como base canónica (sin límite de palabras). Se llama al
     // transcribir/importar; a partir de ahí `limitarPalabras` re-segmenta desde aquí.
     fijarBase() {
+        if (!comprobarTiempos(() => window.AppTiempos.validarSubtitulos(window.App.subs))) return false;
         setBase(clonarSubs(window.App.subs));
     },
 
@@ -186,11 +228,11 @@ const AppEditor = {
         const max = Math.floor(Number(maxPalabras) || 0);
         const origen = getBase() || window.App.subs;
         if (!origen.length) return false;
-
-        guardarEstadoUndo();
+        if (!comprobarTiempos(() => window.AppTiempos.validarSubtitulos(origen))) return false;
 
         if (max < 1) {
             if (!getBase()) return false; // no hay base que recomponer
+            if (!guardarEstadoUndo()) return false;
             setSubs(clonarSubs(getBase()));
             return this._repintarSubs();
         }
@@ -218,14 +260,16 @@ const AppEditor = {
                 const fin = k === trozos.length - 1 ? s.end : t0 + dur * (largos[k] / totalLargo);
                 nuevas.push({
                     id: 0,
-                    start: Math.round(t0 * 1000) / 1000,
-                    end: Math.round(fin * 1000) / 1000,
+                    start: t0,
+                    end: fin,
                     text: texto,
                 });
                 t0 = fin;
             });
         }
         if (!cambiado) return false;
+        if (!comprobarTiempos(() => window.AppTiempos.validarSubtitulos(nuevas))) return false;
+        if (!guardarEstadoUndo()) return false;
         setSubs(nuevas);
         return this._repintarSubs();
     },
@@ -252,8 +296,11 @@ const AppEditor = {
     add() {
         const total = window.AppTimeline ? window.AppTimeline.total() : 5;
         const fin = window.App.subs.length ? Math.max(window.App.subs[window.App.subs.length - 1].end, 0) + 1 : 0;
-        const nuevo = { id: siguienteId++, start: Math.min(fin, total), end: Math.min(fin + 1, total + 1), text: '' };
-        guardarEstadoUndo();
+        const start = Math.min(fin, total);
+        const end = Math.min(fin + 1, total + 1);
+        if (!comprobarTiempos(() => window.AppTiempos.validarIntervalo(start, end))) return false;
+        if (!guardarEstadoUndo()) return false;
+        const nuevo = { id: generarIdSubtitulo(), start, end, text: '' };
         setBase(null);
         window.App.subs.push(nuevo);
         this.select(nuevo.id);
@@ -262,7 +309,7 @@ const AppEditor = {
     remove(id) {
         const i = window.App.subs.findIndex((s) => s.id === id);
         if (i === -1) return;
-        guardarEstadoUndo();
+        if (!guardarEstadoUndo()) return false;
         setBase(null);
         window.App.subs.splice(i, 1);
         window.App.selectedId = window.App.subs.length ? window.App.subs[Math.min(i, window.App.subs.length - 1)].id : null;
@@ -270,39 +317,50 @@ const AppEditor = {
         if (window.AppTimeline) window.AppTimeline.render();
     },
 
+    _restaurarEstado(estado) {
+        if (!estadoTemporalValido(estado)) return false;
+        setSubs(estado.subs);
+        setBase(estado.base);
+        // Conserva el objeto seleccionado antes de que cambien sus IDs.
+        const seleccionado = this.byId(estado.selectedId);
+        this.reasignarIds();
+        const primero = window.App.subs[0];
+        this.select(seleccionado ? seleccionado.id : (primero ? primero.id : null));
+        return true;
+    },
+
     undo() {
-        if (!pilaUndo.length) return false;
-        pilaRedo.push({
+        const historial = historialActual();
+        if (!historial.undo.length) return false;
+        const prev = historial.undo[historial.undo.length - 1];
+        if (!estadoTemporalValido(prev) || !estadoTemporalValido({ subs: window.App.subs, base: getBase() })) return false;
+        historial.redo.push({
             subs: clonarSubs(window.App.subs),
             base: getBase() ? clonarSubs(getBase()) : null,
             selectedId: window.App.selectedId,
         });
-        const prev = pilaUndo.pop();
-        setSubs(prev.subs);
-        setBase(prev.base);
-        this.reasignarIds();
-        this.select(prev.selectedId || (window.App.subs[0] ? window.App.subs[0].id : null));
+        historial.undo.pop();
+        this._restaurarEstado(prev);
         return true;
     },
 
     redo() {
-        if (!pilaRedo.length) return false;
-        pilaUndo.push({
+        const historial = historialActual();
+        if (!historial.redo.length) return false;
+        const sig = historial.redo[historial.redo.length - 1];
+        if (!estadoTemporalValido(sig) || !estadoTemporalValido({ subs: window.App.subs, base: getBase() })) return false;
+        historial.undo.push({
             subs: clonarSubs(window.App.subs),
             base: getBase() ? clonarSubs(getBase()) : null,
             selectedId: window.App.selectedId,
         });
-        const sig = pilaRedo.pop();
-        setSubs(sig.subs);
-        setBase(sig.base);
-        this.reasignarIds();
-        this.select(sig.selectedId || (window.App.subs[0] ? window.App.subs[0].id : null));
+        historial.redo.pop();
+        this._restaurarEstado(sig);
         return true;
     },
 
     limpiarHistorial() {
-        pilaUndo = [];
-        pilaRedo = [];
+        historiales.delete(pistaActual());
     },
 };
 

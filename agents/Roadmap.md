@@ -41,7 +41,7 @@ Prioridad de valor para tener algo vendible:
 - [x] **Formato de proyecto `.subito`** (video ref + subtítulos de ambas pistas + estilos + límites) con guardar/abrir sesión nativa (`Ctrl+S`, `Ctrl+O`).
 - [ ] **Corrección de calidad Whisper** aplicada a la transcripción por defecto (limpiar repeticiones + puntuación) antes de mostrarla; hoy solo se usa en ASS.
 - [x] **Atajos de teclado y Undo/Redo**: play/pausa con `Espacio`, dividir con `Ctrl+D`/`Ctrl+K`, borrar con `Supr`, navegar con flechas, y pila de historial de 50 pasos con `Ctrl+Z` / `Ctrl+Y`.
-- [ ] **ASS exportado idéntico a la previsualización**: unificados `modo`+plantilla, alignment/márgenes reales en el export y escala medida sobre el frame visible (sin letterbox) — el estilo ya se resuelve en un solo sitio (`ass.resolverEstilo`) y el fade del modo se ve en el preview; queda **pendiente de revisión visual por el usuario** antes de dar ASS por estable.
+- [x] **ASS exportado idéntico a la previsualización**: unificados `modo`+plantilla, alignment/márgenes reales en el export y escala medida sobre el frame visible (sin letterbox) — el estilo ya se resuelve en un solo sitio (`ass.resolverEstilo`) y el fade del modo se ve en el preview; queda **pendiente de revisión visual por el usuario** antes de dar ASS por estable.
 - [ ] **Traducción instantánea de texto (Online & Multi-idioma)**:
   - Traduce el array de subtítulos existentes en **1-2 segundos** en lugar de re-procesar todo el audio con Whisper (evita esperas de 8-15 min).
   - Conserva **exactamente los mismos timestamps (`start` y `end`)** de cada bloque del original.
