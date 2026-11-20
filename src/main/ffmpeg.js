@@ -1,7 +1,8 @@
 'use strict';
-const { spawn, spawnSync } = require('child_process');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const { ejecutarProceso, comprobarCancelacion } = require('./procesos');
+let consultaPendiente = Promise.resolve();
 
 // Extrae audio de cualquier video/audio usando ffmpeg como subproceso (no se linkea: se invoca).
 async function extraerAudio(ffmpegPath, entrada, salidaWav, { signal } = {}) {
@@ -23,14 +24,28 @@ async function extraerAudio(ffmpegPath, entrada, salidaWav, { signal } = {}) {
 
 // Duración en segundos vía ffprobe.
 function duracion(ffprobePath, videoPath) {
-    const res = spawnSync(ffprobePath, ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', videoPath], {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 8000,
-    });
-    if (res.error || res.status !== 0) return 0;
-    const parsed = parseFloat((res.stdout || '').trim());
-    return isFinite(parsed) && parsed > 0 ? parsed : 0;
+    // Conserva el orden que imponía spawnSync, sin bloquear los eventos de cierre.
+    const consulta = consultaPendiente.then(() => consultarDuracion(ffprobePath, videoPath));
+    consultaPendiente = consulta.catch(() => 0);
+    return consulta;
 }
 
-module.exports = { extraerAudio, duracion };
+async function consultarDuracion(ffprobePath, videoPath) {
+    let stdout = '';
+    try {
+        const res = await ejecutarProceso(() => spawn(ffprobePath,
+            ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', videoPath],
+            { windowsHide: true, shell: false }), {
+            timeoutMs: 8000,
+            esperarClose: true,
+            onStdout: (texto) => { stdout = (stdout + texto).slice(-256); },
+        });
+        if (res.codigo !== 0 || res.senal) return 0;
+        const parsed = parseFloat(stdout.trim());
+        return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    } catch (e) {
+        return 0;
+    }
+}
+
+module.exports = { extraerAudio, duracion, esperarConsultas: () => consultaPendiente };

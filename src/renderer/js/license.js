@@ -8,6 +8,7 @@
 window.App = {
     estado: null,        // respuesta de subitor:get-estado
     video: null,         // { url, ruta, nombre, dur }
+    videoReferencia: null, // Referencia guardada cuando el medio no se puede previsualizar.
     pistas: {
         original: { subs: [], base: null },
         traduccion: { subs: [], base: null },

@@ -1,0 +1,62 @@
+'use strict';
+const { app, BrowserWindow, dialog } = require('electron');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const temporal = process.env.SUBITOR_F17_TEMP, raiz = path.resolve(__dirname, '../..');
+app.setPath('userData', temporal); app.on('browser-window-created', (_e, win) => win.hide());
+let rutaDialogo = path.join(temporal, 'seleccionado.wav');
+dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [rutaDialogo] });
+const ffmpeg = require('../../src/main/ffmpeg'), whisper = require('../../src/main/whisper');
+let extracciones = 0, transcripciones = 0;
+const extraer = ffmpeg.extraerAudio;
+ffmpeg.extraerAudio = (...args) => { extracciones++; process.stdout.write('F17_STEP ffmpeg\n'); return extraer(...args).then((r) => { process.stdout.write('F17_STEP audio-listo\n'); return r; }); };
+// Se verifica IPC con FFmpeg real; no se carga el GGML ni se ejecuta Whisper.
+whisper.transcribir = async (opts) => {
+    transcripciones++; const srtPath = opts.audioPath.slice(0, -4) + '-sub.srt';
+    fs.writeFileSync(srtPath, '1\n00:00:00,000 --> 00:00:01,000\nprueba\n'); opts.onProgress(100);
+    return { srtPath, subtitulos: [{ start: 0, end: 1, text: 'prueba' }] };
+};
+require('../../main.cjs');
+
+app.whenReady().then(async () => {
+    const win = BrowserWindow.getAllWindows()[0];
+    if (win.webContents.isLoading()) await new Promise((resolve) => win.webContents.once('did-finish-load', resolve));
+    const js = (p) => win.webContents.executeJavaScript(p);
+    assert.equal(await js('(async()=>!!(await window.subitor.getEstado()).modelosPermitidos)()'), true);
+    const seleccion = await js('window.subitor.importarVideo()'); assert.equal(seleccion.ok, true);
+    assert.equal((await js(`window.AppPlayer.prepararMedio(${JSON.stringify(seleccion.url)})`)).url, seleccion.url, 'el emisor autorizado conserva el preview');
+    process.stdout.write('F17_STEP importado\n');
+    const probar = async (opts, patron) => {
+        const antes = [extracciones, transcripciones];
+        const resultado = await js(`(async()=>{try{await window.subitor.transcribir(${JSON.stringify(opts)});return 'ACEPTADO';}catch(e){return e.message;}})()`);
+        assert.match(resultado, patron); assert.deepEqual([extracciones, transcripciones], antes);
+    };
+    await probar({ ruta: seleccion.ruta, modelo: '../ffmpeg.exe', operacionId: 'malicioso' }, /modelo|identificador/i);
+    await probar({ ruta: path.join(temporal, 'no-seleccionado.wav'), modelo: 'ggml-small.bin', operacionId: 'medio-ajeno' }, /medio|ruta|autorizad/i);
+    const bien = await js(`window.subitor.transcribir(${JSON.stringify({ ruta: seleccion.ruta, modelo: 'ggml-small.bin', operacionId: 'legitimo', language: 'es', traducir: false })})`);
+    assert.equal(bien.operacionId, 'legitimo'); assert.equal(transcripciones, 1); assert.equal(extracciones, 1);
+    process.stdout.write('F17_STEP transcrito\n');
+    const canon = path.join(temporal, 'canon'), otro = path.join(temporal, 'otro'); fs.mkdirSync(canon); fs.mkdirSync(otro);
+    const contenido = fs.readFileSync(path.join(temporal, 'seleccionado.wav'));
+    fs.writeFileSync(path.join(canon, 'audio.wav'), contenido);
+    const reemplazo = Buffer.alloc(44 + 96000); contenido.copy(reemplazo, 0, 0, 44); reemplazo.writeUInt32LE(reemplazo.length - 8, 4); reemplazo.writeUInt32LE(96000, 40);
+    fs.writeFileSync(path.join(otro, 'audio.wav'), reemplazo); rutaDialogo = path.join(canon, 'audio.wav');
+    const segundo = await js('window.subitor.importarVideo()');
+    fs.renameSync(canon, path.join(temporal, 'respaldo')); fs.symlinkSync(otro, canon, 'junction');
+    assert.equal((await js(`window.AppPlayer.prepararMedio(${JSON.stringify(segundo.url)})`)).url, null, 'el protocolo debe revalidar también cambios del destino canónico');
+    const ajena = new BrowserWindow({ show: false, webPreferences: { preload: path.join(raiz, 'preload.cjs'), contextIsolation: true, nodeIntegration: false } });
+    await ajena.loadFile(path.join(raiz, 'src/renderer/index.html'));
+    process.stdout.write('F17_STEP ventana-ajena\n');
+    const errorAjeno = await ajena.webContents.executeJavaScript(`(async()=>{try{await window.subitor.getEstado();return 'ACEPTADO';}catch(e){return e.message;}})()`);
+    assert.match(errorAjeno, /IPC.*autorizad/i);
+    const cargarAudio = `new Promise(resolve=>{const a=new Audio();a.onloadedmetadata=()=>resolve('ACEPTADO');a.onerror=()=>resolve('BLOQUEADO');a.src=${JSON.stringify(seleccion.url)};a.load();})`;
+    assert.equal(await ajena.webContents.executeJavaScript(cargarAudio), 'BLOQUEADO', 'otra ventana tampoco puede abrir el protocolo como media');
+    ajena.destroy();
+    await win.loadURL('data:text/html,<body>origen ajeno</body>');
+    assert.match(await js(`(async()=>{try{await window.subitor.getEstado();return 'ACEPTADO';}catch(e){return e.message;}})()`), /IPC.*autorizad/i);
+    assert.equal(await js(cargarAudio), 'BLOQUEADO', 'la misma ventana navegada a un origen ajeno no recibe media');
+    const lecturaAjena = await js(`(async()=>{try{const r=await fetch(${JSON.stringify(seleccion.url)});const b=new Uint8Array(await r.arrayBuffer());return String.fromCharCode(...b.slice(0,4));}catch(e){return 'BLOQUEADO';}})()`);
+    assert.notEqual(lecturaAjena, 'RIFF', 'un origen ajeno tampoco debe leer el medio por una vía equivalente al IPC');
+    process.stdout.write('F17_SECURITY_PASS\n'); app.quit();
+}).catch((e) => { console.error('F17_SECURITY_FAIL', e); app.quit(); });

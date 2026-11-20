@@ -76,7 +76,7 @@ async function renderer() {
         return handlers[canal](datos);
     };
     const window = {
-        addEventListener() {}, AppPlayer: { init() {} },
+        addEventListener() {}, AppPlayer: { init() {}, prepararMedio: async (url) => ({ url, duracion: 0, aviso: null }) },
         AppTimeline: {
             init() {}, setCallbacks() {}, render() {}, total: () => 20,
             finalizarArrastre() { cierresArrastre++; },
@@ -93,7 +93,7 @@ async function renderer() {
         setTimeout(fn) { timers.set(++timerId, fn); return timerId; },
         clearTimeout: (id) => timers.delete(id),
     });
-    for (const nombre of ['../../shared/timestamps.js', 'license.js', 'editor.js', 'app.js']) {
+    for (const nombre of ['../../shared/timestamps.js', '../../shared/proyectos.js', 'license.js', 'editor.js', 'app.js']) {
         const ruta = path.join(raiz, 'src/renderer/js', nombre);
         vm.runInContext(fs.readFileSync(ruta, 'utf8'), context, { filename: ruta });
         if (nombre === 'editor.js') window.AppEditor.render = () => {};
@@ -364,7 +364,9 @@ test('F08: main conserva la correlación de progreso y resultado sin gestionar p
         id === 'electron' ? electron : id === 'fs' ? { unlinkSync() {} } : requerir(id),
     });
     vm.runInContext(fs.readFileSync(ruta, 'utf8'), context);
+    const ipcPrueba = require('./fixtures/ipc-autorizado.cjs').crearIpcPrueba();
     context.module.exports.register({
+        validarEmisor: ipcPrueba.validarEmisor, medios: ipcPrueba.medios,
         paths: { modelo: () => 'modelo.bin', dirTemp: () => '/virtual' },
         bins: { whisper: 'whisper.exe', ffmpeg: 'ffmpeg.exe' },
         ffmpeg: { extraerAudio: async () => {} }, license: { isPremium: () => true },
@@ -374,13 +376,13 @@ test('F08: main conserva la correlación de progreso y resultado sin gestionar p
             async transcribir(opts) { opts.onProgress(25); return { srtPath: '/virtual/a.srt', subtitulos: [cue('A')] }; },
         },
     });
-    const res = await handlers['subitor:transcribe']({ sender: { send: (...args) => enviados.push(args) } }, {
+    const res = await handlers['subitor:transcribe'](ipcPrueba.evento({ send: (...args) => enviados.push(args) }), {
         ruta: 'A.mp4', operacionId: 'operacion-A',
     });
     assert.equal(res.operacionId, 'operacion-A');
     assert.equal(enviados[0][1].operacionId, 'operacion-A');
     assert.equal(enviados[0][1].progreso, 25);
-    const legado = await handlers['subitor:transcribe']({ sender: { send: (...args) => enviados.push(args) } }, { ruta: 'A.mp4' });
+    const legado = await handlers['subitor:transcribe'](ipcPrueba.evento({ send: (...args) => enviados.push(args) }), { ruta: 'A.mp4' });
     assert.equal(legado.operacionId, undefined);
     assert.equal(enviados[1][1], 25);
 });

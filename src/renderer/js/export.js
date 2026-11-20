@@ -2,11 +2,7 @@
 
 function formatoSRT(t) {
     const unidades = window.AppTiempos.unidadesDeTiempo(t, 1000);
-    const h = String(Math.floor(unidades / 3600000)).padStart(2, '0');
-    const m = String(Math.floor((unidades % 3600000) / 60000)).padStart(2, '0');
-    const seg = String(Math.floor((unidades % 60000) / 1000)).padStart(2, '0');
-    const ms = String(unidades % 1000).padStart(3, '0');
-    return `${h}:${m}:${seg},${ms}`;
+    return window.AppTiempos.formatearUnidadesDeTiempo(unidades, 1000);
 }
 
 function baseVideo() {
@@ -17,8 +13,10 @@ function baseVideo() {
 function construirSRT(subs) {
     window.AppTiempos.validarSubtitulos(subs);
     return subs.map((s, i) => {
-        window.AppTiempos.validarIntervaloExportable(s.start, s.end, 1000);
-        return `${i + 1}\n${formatoSRT(s.start)} --> ${formatoSRT(s.end)}\n${s.text}\n`;
+        const unidades = window.AppTiempos.validarIntervaloExportable(s.start, s.end, 1000);
+        const inicio = window.AppTiempos.formatearUnidadesDeTiempo(unidades.start, 1000);
+        const fin = window.AppTiempos.formatearUnidadesDeTiempo(unidades.end, 1000);
+        return `${i + 1}\n${inicio} --> ${fin}\n${s.text}\n`;
     }).join('\n');
 }
 

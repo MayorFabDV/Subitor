@@ -5,6 +5,20 @@ let operacionTranscripcion = null;
 let generacionDocumento = 0;
 let secuenciaTranscripcion = 0;
 const sesionTranscripcion = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+let cargaDocumento = null;
+let secuenciaCarga = 0;
+
+function iniciarCargaDocumento(tipo) {
+    const anterior = cargaDocumento;
+    const carga = { id: ++secuenciaCarga, generacion: generacionDocumento, tipo, cancelarMedio: null };
+    cargaDocumento = carga;
+    if (anterior && anterior.cancelarMedio) anterior.cancelarMedio();
+    return carga;
+}
+
+function cargaVigente(carga) {
+    return cargaDocumento === carga && carga.id === secuenciaCarga && carga.generacion === generacionDocumento;
+}
 
 function contextoTranscripcionVigente(op) {
     try {
@@ -83,6 +97,34 @@ function fmtHMS(t) {
     return `${String(m).padStart(2, '0')}:${seg.toFixed(3).padStart(6, '0')}`;
 }
 
+function sincronizarPistasUI() {
+    const pista = window.App.pistaActiva || 'original';
+    const tabOrig = $('tabPistaOriginal');
+    const tabTrad = $('tabPistaTraduccion');
+    const selP = $('selPista');
+    const deshabilitado = selP ? !!selP.disabled : false;
+    if (tabOrig) {
+        const esActiva = pista === 'original';
+        if (tabOrig.classList && typeof tabOrig.classList.toggle === 'function') {
+            tabOrig.classList.toggle('activa', esActiva);
+        }
+        if (typeof tabOrig.setAttribute === 'function') {
+            tabOrig.setAttribute('aria-selected', esActiva ? 'true' : 'false');
+        }
+        tabOrig.disabled = deshabilitado;
+    }
+    if (tabTrad) {
+        const esActiva = pista === 'traduccion';
+        if (tabTrad.classList && typeof tabTrad.classList.toggle === 'function') {
+            tabTrad.classList.toggle('activa', esActiva);
+        }
+        if (typeof tabTrad.setAttribute === 'function') {
+            tabTrad.setAttribute('aria-selected', esActiva ? 'true' : 'false');
+        }
+        tabTrad.disabled = deshabilitado;
+    }
+}
+
 function refreshBotones() {
     const est = window.App.estado;
     const hayVideo = !!window.App.video;
@@ -98,9 +140,15 @@ function refreshBotones() {
     const btnTradAss = $('btnDescargarTraduccionASS');
     if (btnTradAss) btnTradAss.disabled = !(hayTrad && window.AppLicense.isPremium());
     const selP = $('selPista');
-    if (selP) selP.disabled = !hayTrad;
+    if (selP) selP.disabled = false;
     if (selP && selP.value !== window.App.pistaActiva) selP.value = window.App.pistaActiva;
 
+    const btnUndo = $('btnDeshacer');
+    if (btnUndo) btnUndo.disabled = !(window.AppEditor && typeof window.AppEditor.puedeDeshacer === 'function' && window.AppEditor.puedeDeshacer());
+    const btnRedo = $('btnRehacer');
+    if (btnRedo) btnRedo.disabled = !(window.AppEditor && typeof window.AppEditor.puedeRehacer === 'function' && window.AppEditor.puedeRehacer());
+
+    sincronizarPistasUI();
     actualizarBotonTraducir();
 }
 
@@ -132,7 +180,7 @@ function aplicarLimitePalabras() {
     if (limite < 1) {
         if (cambio) mensaje('Límite de palabras quitado.');
         else if (!window.AppEditor.tieneBase() && window.App.subs.length) {
-            mensaje('No se puede recomponer: la lista tiene ediciones manuales.');
+            mensaje('No se puede recomponer: no hay una base de segmentación disponible para esta pista.');
         }
         return cambio;
     }
@@ -170,7 +218,11 @@ async function init() {
         },
         onSelect: (id) => window.AppEditor.select(id),
         onDragStart: (id, edge) => window.AppEditor.iniciarEdicionTemporal(id, edge),
-        onDragEnd: (transaccion, cancelar) => window.AppEditor.finalizarEdicionTemporal(transaccion, cancelar),
+        onDragEnd: (transaccion, cancelar) => {
+            const r = window.AppEditor.finalizarEdicionTemporal(transaccion, cancelar);
+            refreshBotones();
+            return r;
+        },
         onEdit: (id, edge, t, transaccion) => {
             const s = window.AppEditor.byId(id);
             if (!s) return;
@@ -183,6 +235,8 @@ async function init() {
     $('btnImportar').addEventListener('click', importar);
     const btnImpSrt = $('btnImportarSRT');
     if (btnImpSrt) btnImpSrt.addEventListener('click', importarSRT);
+    const btnImpCabezal = $('btnImportarSRTEnCabezal');
+    if (btnImpCabezal) btnImpCabezal.addEventListener('click', importarSRTEnCabezal);
     $('btnTranscribir').addEventListener('click', () => transcribir(false));
     $('btnTraducir').addEventListener('click', () => transcribir(true));
     $('selModelo').addEventListener('change', actualizarBotonTraducir);
@@ -206,13 +260,64 @@ async function init() {
             const val = selPista.value;
             if (window.App.pistas && window.App.pistas[val]) {
                 finalizarArrastrePendiente();
-                if (val !== window.App.pistaActiva) invalidarTranscripcion();
+                if (val !== window.App.pistaActiva) {
+                    invalidarTranscripcion();
+                    if (cargaDocumento && ['srt', 'srt-cabezal'].includes(cargaDocumento.tipo)) cargaDocumento = null;
+                }
                 window.App.pistaActiva = val;
                 window.App.subs = window.App.pistas[val].subs;
                 window.App.selectedId = window.App.subs[0] ? window.App.subs[0].id : null;
                 window.AppEditor.render();
                 window.AppTimeline.render();
                 if (window.AppPreview) window.AppPreview.refresh();
+                refreshBotones();
+            }
+        });
+    }
+
+    function cambiarAPista(destino) {
+        if (!selPista || !window.App.pistas || !window.App.pistas[destino]) return;
+        if (selPista.value === destino && window.App.pistaActiva === destino) return;
+        selPista.value = destino;
+        if (typeof Event === 'function') {
+            selPista.dispatchEvent(new Event('change'));
+        } else if (typeof selPista.emitir === 'function') {
+            selPista.emitir('change');
+        }
+    }
+
+    const tabOrig = $('tabPistaOriginal');
+    if (tabOrig) tabOrig.addEventListener('click', () => cambiarAPista('original'));
+    const tabTrad = $('tabPistaTraduccion');
+    if (tabTrad) tabTrad.addEventListener('click', () => cambiarAPista('traduccion'));
+
+    const selectorCont = $('selectorPistas');
+    if (selectorCont) {
+        selectorCont.addEventListener('keydown', (e) => {
+            if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+                e.preventDefault();
+                const destino = e.key === 'ArrowRight' ? 'traduccion' : 'original';
+                const tab = destino === 'traduccion' ? tabTrad : tabOrig;
+                if (tab && typeof tab.focus === 'function') tab.focus();
+                cambiarAPista(destino);
+            }
+        });
+    }
+
+    const btnDeshacer = $('btnDeshacer');
+    if (btnDeshacer) {
+        btnDeshacer.addEventListener('click', () => {
+            if (window.AppEditor && window.AppEditor.undo()) {
+                mensaje('Cambio deshecho.');
+                refreshBotones();
+            }
+        });
+    }
+    const btnRehacer = $('btnRehacer');
+    if (btnRehacer) {
+        btnRehacer.addEventListener('click', () => {
+            if (window.AppEditor && window.AppEditor.redo()) {
+                mensaje('Cambio rehecho.');
                 refreshBotones();
             }
         });
@@ -259,9 +364,9 @@ async function init() {
     setupAtajosTeclado();
 
     videoEl.addEventListener('loadedmetadata', () => {
-        if (window.App.video) {
-            window.App.video.dur = videoEl.duration || window.App.video.dur || 0;
-        }
+        const video = window.App.video;
+        if (!video || videoEl.src !== video.url || (videoEl.currentSrc && videoEl.currentSrc !== video.url)) return;
+        if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) video.dur = videoEl.duration;
         window.AppTimeline.render();
     });
 
@@ -270,11 +375,15 @@ async function init() {
 
 async function importar() {
     finalizarArrastrePendiente();
-    const res = await window.subitor.importarVideo();
-    if (!res || !res.ok) return;
+    const carga = iniciarCargaDocumento('video');
+    let res;
+    try { res = await window.subitor.importarVideo(); }
+    catch (e) { if (cargaVigente(carga)) throw e; else return; }
+    if (!cargaVigente(carga) || !res || !res.ok) return;
     finalizarArrastrePendiente();
     invalidarTranscripcion(true);
     window.App.video = { url: res.url, ruta: res.ruta, nombre: res.nombre, dur: res.duracion || 0 };
+    window.App.videoReferencia = null;
     const videoEl = $('videoPlayer');
     videoEl.src = res.url;
     videoEl.load();
@@ -295,9 +404,11 @@ async function importar() {
 
 async function importarSRT() {
     finalizarArrastrePendiente();
+    const carga = iniciarCargaDocumento('srt');
+    const pistaInicial = window.App.pistaActiva;
     try {
         const res = await window.subitor.importarSRT();
-        if (!res || !res.ok) return;
+        if (!cargaVigente(carga) || window.App.pistaActiva !== pistaInicial || !res || !res.ok) return;
         window.AppTiempos.validarSubtitulos(res.subtitulos);
         if (!res.subtitulos || res.subtitulos.length === 0) {
             mensaje('El archivo SRT no contiene subtítulos válidos.', true);
@@ -330,7 +441,35 @@ async function importarSRT() {
         refreshBotones();
         mensaje(`SRT importado (${res.nombre}): ${window.App.subs.length} subtítulos`);
     } catch (e) {
+        if (!cargaVigente(carga)) return;
         mensaje('Error al importar SRT: ' + (e && e.message ? e.message : 'desconocido'), true);
+    }
+}
+
+async function importarSRTEnCabezal() {
+    const carga = iniciarCargaDocumento('srt-cabezal');
+    const nombrePista = window.App.pistaActiva;
+    const pista = window.App.pistas[nombrePista];
+    const cabezal = window.App.current;
+    const vigente = () => cargaVigente(carga) && window.App.pistaActiva === nombrePista &&
+        window.App.pistas[nombrePista] === pista && window.App.subs === pista.subs;
+    try {
+        window.AppTiempos.validarTiempo(cabezal, 'La posición del cabezal');
+        if (!pista || !['original', 'traduccion'].includes(nombrePista)) throw new Error('Pista de destino inválida.');
+        const res = await window.subitor.importarSRT();
+        if (!vigente() || !res || !res.ok) return;
+        const cantidad = window.AppEditor.insertarEnCabezal(res.subtitulos, cabezal);
+        if (!cantidad) {
+            mensaje('El archivo SRT no contiene subtítulos válidos.', true);
+            return;
+        }
+        invalidarTranscripcion();
+        refreshBotones();
+        mensaje(`SRT agregado en ${fmtHMS(cabezal)} a ${nombrePista === 'original' ? 'Original' : 'Traducción'}: ${cantidad} subtítulos`);
+    } catch (e) {
+        if (cargaVigente(carga)) mensaje('Error al importar SRT en el cabezal: ' + e.message, true);
+    } finally {
+        if (cargaDocumento === carga) cargaDocumento = null;
     }
 }
 
@@ -525,19 +664,17 @@ async function activarCodigo() {
 async function guardarProyecto() {
     finalizarArrastrePendiente();
     try {
-        window.AppTiempos.validarPistas(window.App.pistas);
-        const base = window.App.video ? window.App.video.nombre.replace(/\.[^.]+$/, '') : 'subtitulos';
+        const pistas = window.AppProyectos.prepararPistas(window.App.pistas);
+        const referencia = window.App.video || window.App.videoReferencia;
+        const base = referencia ? referencia.nombre.replace(/\.[^.]+$/, '') : 'subtitulos';
         const payload = {
-            version: 1,
-            video: window.App.video ? {
-                ruta: window.App.video.ruta,
-                nombre: window.App.video.nombre,
-                dur: window.App.video.dur,
+            version: 2,
+            video: referencia ? {
+                ruta: referencia.ruta,
+                nombre: referencia.nombre,
+                dur: referencia.dur,
             } : null,
-            pistas: {
-                original: { subs: window.App.pistas.original.subs },
-                traduccion: { subs: window.App.pistas.traduccion.subs },
-            },
+            pistas,
             pistaActiva: window.App.pistaActiva,
             limitePalabras: parseInt($('selPalabras').value, 10) || 0,
             estilo: {
@@ -554,73 +691,157 @@ async function guardarProyecto() {
     }
 }
 
+function fuenteVideo(elemento, url) {
+    if (typeof elemento.pause === 'function') elemento.pause();
+    if (url) elemento.src = url;
+    else if (typeof elemento.removeAttribute === 'function') elemento.removeAttribute('src');
+    else elemento.src = '';
+    if (typeof elemento.load === 'function') elemento.load();
+}
+
+function aplicarProyectoPreparado(documento, medio, estiloResuelto) {
+    const app = window.App;
+    const campos = ['video', 'videoReferencia', 'pistas', 'pistaActiva', 'subs', 'selectedId', 'current'];
+    const anterior = Object.fromEntries(campos.map((campo) => [campo, app[campo]]));
+    const ids = ['selModo', 'selPlantilla', 'colTexto', 'colContorno', 'selFuente', 'selPosicion', 'selPalabras', 'selPista'];
+    const controles = ids.map((id) => [$(id), $(id).value]);
+    const selectorFuente = $('selFuente');
+    const opcionesFuente = selectorFuente.options ? [...selectorFuente.options] : null;
+    const botones = ['btnTranscribir', 'btnTraducir', 'btnExportarSRT', 'btnExportarASS', 'btnDescargarTraduccion', 'btnDescargarTraduccionASS', 'selPista']
+        .map((id) => [$(id), $(id).disabled]);
+    const paneles = ['listaSubs', 'timelineTrack'].map((id) => {
+        const el = $(id);
+        return { el, nodos: el.childNodes ? [...el.childNodes] : null, scroll: el.scrollTop };
+    });
+    const playhead = window.AppTimeline.playhead;
+    const posicionPlayhead = playhead && playhead.style.left;
+    const badge = $('tiempoActual').textContent;
+    const el = $('videoPlayer');
+    const videoAnterior = {
+        src: typeof el.getAttribute === 'function' ? el.getAttribute('src') : el.src,
+        tiempo: el.currentTime, pausado: el.paused,
+    };
+    const preview = window.AppPreview;
+    const estiloAnterior = preview && preview.estilo;
+    const previewAnterior = preview && {
+        clave: preview._clave, timer: preview._timerOcultar,
+        texto: preview.texto && preview.texto.textContent, oculto: preview.overlay && preview.overlay.hidden,
+    };
+    const estilosCSS = preview ? [preview.texto, preview.overlay].filter(Boolean).map((e) => [e, e.style.cssText]) : [];
+    const restaurarIds = window.AppEditor.crearRestauradorIds();
+    let videoTocado = false;
+    try {
+        Object.assign(app, {
+            video: medio.url ? { ...documento.video, url: medio.url, dur: medio.duracion } : null,
+            videoReferencia: medio.url ? null : documento.video,
+            pistas: documento.pistas, pistaActiva: documento.pistaActiva,
+            subs: documento.pistas[documento.pistaActiva].subs, current: 0,
+        });
+        window.AppEditor.reasignarIds();
+        app.selectedId = app.subs[0] ? app.subs[0].id : null;
+        $('selPista').value = documento.pistaActiva;
+        $('selPalabras').value = String(documento.limitePalabras);
+        $('selModo').value = documento.estilo.modo;
+        $('selPlantilla').value = documento.estilo.plantilla;
+        const o = documento.estilo.overrides || {};
+        $('colTexto').value = o.color || '#ffffff';
+        $('colContorno').value = o.colorContorno || '#000000';
+        $('selFuente').value = o.fuente || 'Arial';
+        $('selPosicion').value = o.posicion || 'abajo';
+        if (preview && estiloResuelto) {
+            preview.estilo = estiloResuelto;
+            if (preview._rellenarControles) preview._rellenarControles(estiloResuelto);
+            if (o.posicion) $('selPosicion').value = o.posicion;
+            if (preview._aplicarEstilo) preview._aplicarEstilo();
+        }
+        $('tiempoActual').textContent = fmtHMS(0);
+        window.AppEditor.render(false);
+        window.AppTimeline.render();
+        videoTocado = true;
+        fuenteVideo(el, medio.url);
+        el.currentTime = 0;
+        refreshBotones();
+        if (preview) preview.refresh();
+    } catch (error) {
+        Object.assign(app, anterior);
+        restaurarIds();
+        // Resolver una fuente de proyecto puede añadir su opción al selector.
+        // F12 revierte también esa ampliación si la aplicación no se confirma.
+        if (opcionesFuente && typeof selectorFuente.replaceChildren === 'function') selectorFuente.replaceChildren(...opcionesFuente);
+        for (const [control, valor] of controles) control.value = valor;
+        for (const [boton, deshabilitado] of botones) boton.disabled = deshabilitado;
+        $('tiempoActual').textContent = badge;
+        if (preview) {
+            preview.estilo = estiloAnterior;
+            preview._clave = previewAnterior.clave;
+            if (preview._timerOcultar !== previewAnterior.timer) {
+                clearTimeout(preview._timerOcultar);
+                preview._timerOcultar = null;
+            }
+            if (preview.texto) preview.texto.textContent = previewAnterior.texto;
+            if (preview.overlay) preview.overlay.hidden = previewAnterior.oculto;
+        }
+        for (const [e, css] of estilosCSS) e.style.cssText = css;
+        for (const { el: panel, nodos, scroll } of paneles) {
+            if (nodos && typeof panel.replaceChildren === 'function') panel.replaceChildren(...nodos);
+            panel.scrollTop = scroll;
+        }
+        if (playhead) playhead.style.left = posicionPlayhead;
+        if (videoTocado) {
+            try {
+                fuenteVideo(el, videoAnterior.src);
+                // load() reinicia el medio: repetir el seek cuando el navegador
+                // disponga de metadata, sin alcanzar a otra carga posterior.
+                if (videoAnterior.src) {
+                    const restaurarTiempo = () => {
+                        el.removeEventListener('loadedmetadata', restaurarTiempo);
+                        if (app.video !== anterior.video || el.src !== videoAnterior.src) return;
+                        if (Number.isFinite(videoAnterior.tiempo)) el.currentTime = videoAnterior.tiempo;
+                    };
+                    el.addEventListener('loadedmetadata', restaurarTiempo);
+                }
+                if (Number.isFinite(videoAnterior.tiempo)) el.currentTime = videoAnterior.tiempo;
+                if (videoAnterior.pausado === false && typeof el.play === 'function') el.play().catch(() => {});
+            } catch (restauracion) { console.error('No se pudo restaurar el reproductor:', restauracion); }
+        }
+        throw error;
+    }
+}
+
 async function abrirProyecto() {
     finalizarArrastrePendiente();
+    const carga = iniciarCargaDocumento('proyecto');
     try {
         const res = await window.subitor.abrirProyecto();
-        if (!res || !res.ok) return;
-        const data = res.datos;
-        if (!data || !data.pistas) {
-            mensaje('Formato de proyecto inválido.', true);
-            return;
-        }
-        window.AppTiempos.validarPistas(data.pistas);
+        if (!cargaVigente(carga) || !res || !res.ok) return;
+        const documento = window.AppProyectos.prepararProyecto(res.datos);
+        let medio = { url: null, duracion: 0, aviso: res.avisoVideo || null };
+        if (res.videoInfo) {
+            if (!documento.video || typeof res.videoInfo.url !== 'string' ||
+                !Number.isFinite(res.videoInfo.duracion) || res.videoInfo.duracion <= 0) throw new Error('Preparación multimedia inválida.');
+            medio = await window.AppPlayer.prepararMedio(res.videoInfo.url, {
+                vigente: () => cargaVigente(carga), cancelarAl: (fn) => { carga.cancelarMedio = fn; },
+            });
+            if (!cargaVigente(carga) || !medio) return;
+            if (medio.url && !medio.duracion) medio.duracion = res.videoInfo.duracion;
+        } else if (documento.video && !medio.aviso) medio.aviso = 'El video del proyecto no está disponible.';
+        const preview = window.AppPreview;
+        if (preview && preview.esperar) await preview.esperar();
+        if (!cargaVigente(carga)) return;
+        const estilo = preview ? await window.subitor.resolverEstilo(documento.estilo) : null;
+        if (!cargaVigente(carga)) return;
+        if (preview && preview.esperar) await preview.esperar();
+        if (!cargaVigente(carga)) return;
         finalizarArrastrePendiente();
+        aplicarProyectoPreparado(documento, medio, estilo);
         invalidarTranscripcion(true);
-
-        // Cargar video si está disponible
-        if (res.videoInfo && data.video) {
-            window.App.video = {
-                url: res.videoInfo.url,
-                ruta: data.video.ruta,
-                nombre: data.video.nombre,
-                dur: res.videoInfo.duracion || data.video.dur || 0,
-            };
-            const videoEl = $('videoPlayer');
-            videoEl.src = res.videoInfo.url;
-            videoEl.load();
-        } else if (data.video && data.video.nombre) {
-            mensaje(`Nota: El video original (${data.video.nombre}) no se encontró en la ruta anterior.`);
-        }
-
-        // Cargar pistas
-        window.App.pistas.original = {
-            subs: (data.pistas.original && data.pistas.original.subs) || [],
-            base: null,
-        };
-        window.App.pistas.traduccion = {
-            subs: (data.pistas.traduccion && data.pistas.traduccion.subs) || [],
-            base: null,
-        };
-        window.App.pistaActiva = data.pistaActiva || 'original';
-        window.App.subs = window.App.pistas[window.App.pistaActiva].subs;
-
-        // Cargar estilos si existen
-        if (data.estilo) {
-            if (data.estilo.modo && $('selModo')) $('selModo').value = data.estilo.modo;
-            if (data.estilo.plantilla !== undefined && $('selPlantilla')) $('selPlantilla').value = data.estilo.plantilla;
-            if (data.estilo.overrides) {
-                if (data.estilo.overrides.color && $('colTexto')) $('colTexto').value = data.estilo.overrides.color;
-                if (data.estilo.overrides.colorContorno && $('colContorno')) $('colContorno').value = data.estilo.overrides.colorContorno;
-                if (data.estilo.overrides.fuente && $('selFuente')) $('selFuente').value = data.estilo.overrides.fuente;
-                if (data.estilo.overrides.posicion && $('selPosicion')) $('selPosicion').value = data.estilo.overrides.posicion;
-            }
-            if (window.AppPreview) window.AppPreview.refrescarEstilo(false);
-        }
-
-        if (data.limitePalabras !== undefined && $('selPalabras')) {
-            $('selPalabras').value = String(data.limitePalabras);
-        }
-
-        window.AppEditor.reasignarIds();
-        window.AppEditor.fijarBase();
-        window.AppEditor.limpiarHistorial();
-        window.AppEditor.render();
-        window.AppTimeline.render();
-        refreshBotones();
-        mensaje(`Proyecto cargado: ${res.nombre}`);
+        mensaje(`Proyecto cargado: ${res.nombre || 'proyecto'}${medio.aviso ? ' · ' + medio.aviso : ''}`);
     } catch (e) {
+        if (!cargaVigente(carga)) return;
         mensaje('Error al abrir proyecto: ' + (e && e.message ? e.message : 'desconocido'), true);
+    } finally {
+        if (carga.cancelarMedio) carga.cancelarMedio();
+        if (cargaDocumento === carga) cargaDocumento = null;
     }
 }
 

@@ -59,7 +59,7 @@ function entorno() {
         cache.set(ruta, modulo);
         const requerir = createRequire(ruta);
         const context = vm.createContext({
-            module: modulo, console, AbortController,
+            module: modulo, console, AbortController, __dirname: path.dirname(ruta),
             Date: { now: () => 123 },
             require: (id) => {
                 if (id === 'fs') return fakeFs;
@@ -74,7 +74,9 @@ function entorno() {
     }
     const ffmpeg = cargar('ffmpeg.js');
     const whisper = cargar('whisper.js');
+    const ipcPrueba = require('./fixtures/ipc-autorizado.cjs').crearIpcPrueba();
     const deps = {
+        validarEmisor: ipcPrueba.validarEmisor, medios: ipcPrueba.medios,
         ffmpeg, whisper,
         paths: { modelo: () => 'C:\\modelos\\small.bin', dirTemp: () => 'C:\\virtual\\subitor' },
         bins: { whisper: 'C:\\bin\\whisper-cli.exe', ffmpeg: 'C:\\bin\\ffmpeg.exe' },
@@ -99,9 +101,9 @@ function entorno() {
     return {
         archivos, hijos, mensajes, modosSpawn, emisor, otroEmisor, deps, ffmpeg, whisper, observar, salida, terminar,
         iniciar(id = 'A', sender = emisor) {
-            return observar(handlers['subitor:transcribe']({ sender }, { ruta: 'video.mp4', operacionId: id }));
+            return observar(handlers['subitor:transcribe'](ipcPrueba.evento(sender), { ruta: 'video.mp4', operacionId: id }));
         },
-        cancelar: (id, sender = emisor) => handlers['subitor:cancel-transcribe']({ sender }, { operacionId: id }),
+        cancelar: (id, sender = emisor) => handlers['subitor:cancel-transcribe'](ipcPrueba.evento(sender), { operacionId: id }),
         async completar(peticion) {
             terminar(hijos[hijos.length - 1]);
             await esperar();

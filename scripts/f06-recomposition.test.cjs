@@ -49,7 +49,7 @@ async function cargarRenderer() {
         window, document: { getElementById: el }, console,
         setTimeout: () => 0, clearTimeout() {},
     });
-    for (const nombre of ['../../shared/timestamps.js', 'license.js', 'editor.js', 'app.js']) {
+    for (const nombre of ['../../shared/timestamps.js', '../../shared/proyectos.js', 'license.js', 'editor.js', 'app.js']) {
         const ruta = path.join(__dirname, '..', 'src/renderer/js', nombre);
         vm.runInContext(fs.readFileSync(ruta, 'utf8'), context, { filename: ruta });
         if (nombre === 'editor.js') window.AppEditor.render = () => {};
@@ -288,14 +288,18 @@ test('F06: guardar y abrir un proyecto recompuesto conserva contenido y tiempos'
     comprobarEstado(app, editor);
 });
 
-test('F06: un proyecto guardado fragmentado no inventa una base anterior que no se persistió', async () => {
+test('F06: un proyecto antiguo fragmentado no inventa una base anterior que no se persistió', async () => {
     const { app, editor, limite, api, guardados, ejecutar } = await cargarRenderer();
     await limite(1);
     await ejecutar('guardarProyecto');
     const guardado = copiar(guardados[0]);
+    guardado.version = 1;
+    delete guardado.pistas.original.base;
+    delete guardado.pistas.traduccion.base;
     assert.equal(guardado.pistas.original.base, undefined);
     api.abrirProyecto = async () => ({ ok: true, nombre: 'fragmentado.subito', datos: guardado });
     await ejecutar('abrirProyecto');
+    assert.equal(app.pistas.original.base, null);
     const antes = contenido(app.subs);
     assert.equal(editor.limitarPalabras(10), false);
     assert.equal(editor.limitarPalabras(0), false);
@@ -314,7 +318,11 @@ test('F06: las ediciones guardadas sobreviven a cargar, reducir y aumentar el l�
     const cargados = contenido(app.subs);
     assert.equal(editor.limitarPalabras(1), true);
     assert.equal(app.subs.map((s) => s.text).join(' '), 'uno cambio manual tres cuatro');
-    assert.equal(editor.limitarPalabras(10), true);
+    const divididos = contenido(app.subs);
+    assert.equal(editor.limitarPalabras(10), false);
+    assert.deepEqual(contenido(app.subs), divididos);
+    assert.equal(app.pistas.original.base, null);
+    assert.equal(editor.undo(), true);
     assert.deepEqual(contenido(app.subs), cargados);
     comprobarEstado(app, editor);
 });

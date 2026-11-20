@@ -96,7 +96,7 @@ function setSubs(arr) {
 }
 
 const AppEditor = {
-    render() {
+    render(actualizarPreview = true) {
         const lista = $('listaSubs');
         lista.innerHTML = '';
         window.App.subs.forEach((s) => {
@@ -111,9 +111,18 @@ const AppEditor = {
             const inStart = this._inputT('start', s);
             const inEnd = this._inputT('end', s);
             const inText = this._inputText(s);
-            const btnSplit = this._btn('Dividir', () => this.split(s.start + (s.end - s.start) / 2, s.id));
-            const btnMerge = this._btn('Unir', () => this.mergeNext(s.id));
-            const btnDel = this._btn('X', () => this.remove(s.id), 'peligro');
+            const btnSplit = this._btn('Dividir', () => {
+                this.split(s.start + (s.end - s.start) / 2, s.id);
+                if (typeof refreshBotones === 'function') refreshBotones();
+            });
+            const btnMerge = this._btn('Unir', () => {
+                this.mergeNext(s.id);
+                if (typeof refreshBotones === 'function') refreshBotones();
+            });
+            const btnDel = this._btn('X', () => {
+                this.remove(s.id);
+                if (typeof refreshBotones === 'function') refreshBotones();
+            }, 'peligro');
 
             fila.append(idx, inStart, inEnd, inText, btnSplit, btnMerge, btnDel);
             fila.addEventListener('click', (e) => {
@@ -122,7 +131,7 @@ const AppEditor = {
             });
             lista.appendChild(fila);
         });
-        if (window.AppPreview) window.AppPreview.refresh();
+        if (actualizarPreview && window.AppPreview) window.AppPreview.refresh();
     },
 
     _inputT(campo, s) {
@@ -133,6 +142,7 @@ const AppEditor = {
             const valor = input.value.trim();
             this.update(s.id, campo, valor === '' ? NaN : Number(valor));
             input.value = String(s[campo]);
+            if (typeof refreshBotones === 'function') refreshBotones();
         });
         return input;
     },
@@ -143,7 +153,7 @@ const AppEditor = {
         input.className = 'tx';
         input.value = s.text;
         input.addEventListener('focus', () => {
-            guardarEstadoUndo();
+            if (guardarEstadoUndo() && typeof refreshBotones === 'function') refreshBotones();
         });
         input.addEventListener('input', () => {
             this.update(s.id, 'text', input.value, false);
@@ -169,6 +179,73 @@ const AppEditor = {
 
     byId(id) {
         return window.App.subs.find((s) => s.id === id) || null;
+    },
+
+    insertarEnCabezal(subtitulos, cabezal) {
+        window.AppTiempos.validarTiempo(cabezal, 'La posición del cabezal');
+        window.AppTiempos.validarSubtitulos(subtitulos);
+        if (!subtitulos.length) return 0;
+        const pista = pistaActual();
+        window.AppTiempos.validarSubtitulos(pista.subs);
+        if (pista.base != null) window.AppTiempos.validarSubtitulos(pista.base, 'Base');
+        const usados = new Set();
+        let id = 0;
+        for (const s of pista.subs) {
+            if (!Number.isSafeInteger(s.id) || s.id < 1 || usados.has(s.id)) throw new Error('Identificadores de destino inválidos.');
+            usados.add(s.id);
+            id = Math.max(id, s.id);
+        }
+        const nuevos = subtitulos.map((s) => {
+            if (typeof s.text !== 'string') throw new Error('El texto del subtítulo debe ser una cadena.');
+            if (!Number.isSafeInteger(++id)) throw new Error('No hay identificadores disponibles para la importación.');
+            return { id, start: s.start + cabezal, end: s.end + cabezal, text: s.text };
+        });
+        // Validar también la suma: puede desbordar o colapsar un intervalo.
+        window.AppTiempos.validarSubtitulos(nuevos);
+        finalizarArrastrePendiente();
+        const anterior = { subs: pista.subs, base: pista.base, selectedId: window.App.selectedId };
+        const estadoUndo = { subs: clonarSubs(anterior.subs), base: anterior.base === null ? null : clonarSubs(anterior.base), selectedId: anterior.selectedId };
+        // sort es estable: los empates conservan su orden, con los existentes primero.
+        const resultado = [...anterior.subs, ...nuevos].sort((a, b) => a.start - b.start);
+        const paneles = ['listaSubs', 'timelineTrack'].map((nombre) => {
+            const el = $(nombre);
+            return { el, nodos: [...el.childNodes], scroll: el.scrollTop };
+        });
+        const playhead = window.AppTimeline && window.AppTimeline.playhead;
+        const posicion = playhead && playhead.style.left;
+        const preview = window.AppPreview;
+        const estadoPreview = preview && {
+            clave: preview._clave, timer: preview._timerOcultar,
+            texto: preview.texto && preview.texto.textContent, oculto: preview.overlay && preview.overlay.hidden,
+            estilos: [preview.texto, preview.overlay].filter(Boolean).map((el) => [el, el.style.cssText]),
+        };
+        try {
+            setSubs(resultado);
+            setBase(null);
+            if (!resultado.some((s) => s.id === anterior.selectedId)) window.App.selectedId = nuevos[0].id;
+            this.render(false);
+            if (window.AppTimeline) window.AppTimeline.render();
+            if (preview) preview.refresh();
+        } catch (error) {
+            setSubs(anterior.subs);
+            setBase(anterior.base);
+            window.App.selectedId = anterior.selectedId;
+            for (const { el, nodos, scroll } of paneles) { el.replaceChildren(...nodos); el.scrollTop = scroll; }
+            if (playhead) playhead.style.left = posicion;
+            if (preview) {
+                preview._clave = estadoPreview.clave;
+                if (preview._timerOcultar !== estadoPreview.timer) {
+                    clearTimeout(preview._timerOcultar);
+                    preview._timerOcultar = null;
+                }
+                if (preview.texto) preview.texto.textContent = estadoPreview.texto;
+                if (preview.overlay) preview.overlay.hidden = estadoPreview.oculto;
+                for (const [el, css] of estadoPreview.estilos) el.style.cssText = css;
+            }
+            throw error;
+        }
+        registrarEstadoUndo(pista, estadoUndo);
+        return nuevos.length;
     },
 
     iniciarEdicionTemporal(id, campo) {
@@ -360,6 +437,11 @@ const AppEditor = {
         siguienteId = window.App.subs.length + 1;
     },
 
+    crearRestauradorIds() {
+        const anterior = siguienteId;
+        return () => { siguienteId = anterior; };
+    },
+
     add() {
         const total = window.AppTimeline ? window.AppTimeline.total() : 5;
         const fin = window.App.subs.length ? Math.max(window.App.subs[window.App.subs.length - 1].end, 0) + 1 : 0;
@@ -431,6 +513,20 @@ const AppEditor = {
     limpiarHistorial() {
         finalizarArrastrePendiente();
         historiales.delete(pistaActual());
+    },
+
+    puedeDeshacer() {
+        const p = pistaActual();
+        if (!p) return false;
+        const h = historiales.get(p);
+        return !!(h && h.undo && h.undo.length > 0);
+    },
+
+    puedeRehacer() {
+        const p = pistaActual();
+        if (!p) return false;
+        const h = historiales.get(p);
+        return !!(h && h.redo && h.redo.length > 0);
     },
 };
 

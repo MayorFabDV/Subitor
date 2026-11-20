@@ -3,14 +3,53 @@ const { ipcMain, dialog, BrowserWindow } = require('electron');
 const fs = require('fs');
 const path = require('path');
 const tiempos = require('../shared/timestamps');
-const { crearTrabajo } = require('./procesos');
+const proyectos = require('../shared/proyectos');
+const { crearTrabajo, comprobarAbierto, estaCerrando } = require('./procesos');
+const { validarOpcionesTranscripcion } = require('./ipc-seguro');
+const { esNombreModelo } = require('./modelos');
+const { crearRegistroMedios } = require('./medios');
+
+async function prepararVideoProyecto(documento, rutaProyecto, deps) {
+    if (!documento.video) return { videoInfo: null, avisoVideo: null };
+    const ruta = path.resolve(path.dirname(rutaProyecto), documento.video.ruta);
+    documento.video.ruta = ruta;
+    const sinVideo = (motivo) => ({ videoInfo: null, avisoVideo: motivo });
+    const extensiones = ['.mp4', '.mkv', '.mov', '.webm', '.avi', '.wmv', '.m4v', '.wav', '.mp3', '.m4a', '.aac', '.flac', '.ogg', '.opus'];
+    if (!extensiones.includes(path.extname(ruta).toLowerCase())) return sinVideo('El archivo multimedia no tiene un formato compatible.');
+    try {
+        if (!fs.existsSync(ruta)) return sinVideo('El archivo multimedia no se encontró.');
+        if (!fs.statSync(ruta).isFile()) return sinVideo('La referencia multimedia no es un archivo.');
+        fs.accessSync(ruta, fs.constants.R_OK);
+    } catch (e) {
+        return sinVideo('El archivo multimedia no es accesible.');
+    }
+    const duracion = await deps.ffmpeg.duracion(deps.bins.ffprobe, ruta);
+    comprobarAbierto();
+    if (!Number.isFinite(duracion) || duracion <= 0) return sinVideo('No se pudo reconocer el archivo multimedia.');
+    return { videoInfo: { url: deps.registrarVideo(ruta), duracion }, avisoVideo: null };
+}
 
 function register(deps) {
     const { paths, bins, ffmpeg, whisper, license, quota, registrarVideo, ass } = deps;
+    const { validarEmisor } = deps;
+    if (typeof validarEmisor !== 'function') throw new Error('Falta la validación del emisor IPC.');
+    const medios = deps.medios || crearRegistroMedios();
+    const manejar = (canal, fn) => ipcMain.handle(canal, (event, ...args) => {
+        validarEmisor(event);
+        return fn(event, ...args);
+    });
+    const registrarMedio = (event, ruta) => {
+        validarEmisor(event);
+        return registrarVideo(medios.registrar(event.sender, ruta), event.sender);
+    };
     let trabajoActivo = null;
     const operacionesUsadas = new WeakMap();
 
-    ipcMain.handle('subitor:import', async (event) => {
+    manejar('subitor:import', async (event) => {
+        comprobarAbierto();
+        if (ffmpeg.esperarConsultas) await ffmpeg.esperarConsultas();
+        validarEmisor(event);
+        comprobarAbierto();
         const win = BrowserWindow.fromWebContents(event.sender);
         const res = await dialog.showOpenDialog(win, {
             title: 'Importar video o audio',
@@ -20,14 +59,21 @@ function register(deps) {
                 extensions: ['mp4', 'mkv', 'mov', 'webm', 'avi', 'wmv', 'm4v', 'wav', 'mp3', 'm4a', 'aac', 'flac', 'ogg', 'opus'],
             }],
         });
+        validarEmisor(event);
         if (res.canceled || !res.filePaths[0]) return { ok: false };
+        comprobarAbierto();
         const ruta = res.filePaths[0];
-        const url = registrarVideo(ruta);
-        const dur = ffmpeg.duracion(bins.ffprobe, ruta);
+        const dur = await ffmpeg.duracion(bins.ffprobe, ruta);
+        comprobarAbierto();
+        const url = registrarMedio(event, ruta);
         return { ok: true, url, nombre: path.basename(ruta), ruta, duracion: dur || 0 };
     });
 
-    ipcMain.handle('subitor:importar-srt', async (event) => {
+    manejar('subitor:importar-srt', async (event) => {
+        comprobarAbierto();
+        if (ffmpeg.esperarConsultas) await ffmpeg.esperarConsultas();
+        validarEmisor(event);
+        comprobarAbierto();
         const win = BrowserWindow.fromWebContents(event.sender);
         const res = await dialog.showOpenDialog(win, {
             title: 'Importar subtítulos SRT',
@@ -37,7 +83,9 @@ function register(deps) {
                 extensions: ['srt'],
             }],
         });
+        validarEmisor(event);
         if (res.canceled || !res.filePaths[0]) return { ok: false };
+        comprobarAbierto();
         const ruta = res.filePaths[0];
         try {
             const contenido = fs.readFileSync(ruta, 'utf8');
@@ -48,18 +96,19 @@ function register(deps) {
         }
     });
 
-    ipcMain.handle('subitor:guardar-proyecto', async (event, datos) => {
-        tiempos.validarPistas(datos && datos.pistas);
+    manejar('subitor:guardar-proyecto', async (event, datos) => {
+        const documento = proyectos.prepararProyecto(datos);
         const win = BrowserWindow.fromWebContents(event.sender);
-        const sugerido = (datos && datos.nombreBase) ? datos.nombreBase + '.subito' : 'proyecto.subito';
+        const sugerido = documento.nombreBase + '.subito';
         const res = await dialog.showSaveDialog(win, {
             title: 'Guardar proyecto Subitor',
             defaultPath: sugerido,
             filters: [{ name: 'Proyecto Subitor (*.subito)', extensions: ['subito'] }],
         });
+        validarEmisor(event);
         if (res.canceled || !res.filePath) return { ok: false };
         try {
-            const contenido = JSON.stringify(datos, null, 2);
+            const contenido = JSON.stringify(documento, null, 2);
             fs.writeFileSync(res.filePath, contenido, 'utf8');
             return { ok: true, ruta: res.filePath, nombre: path.basename(res.filePath) };
         } catch (e) {
@@ -67,48 +116,52 @@ function register(deps) {
         }
     });
 
-    ipcMain.handle('subitor:abrir-proyecto', async (event) => {
+    manejar('subitor:abrir-proyecto', async (event) => {
+        comprobarAbierto();
+        if (ffmpeg.esperarConsultas) await ffmpeg.esperarConsultas();
+        validarEmisor(event);
+        comprobarAbierto();
         const win = BrowserWindow.fromWebContents(event.sender);
         const res = await dialog.showOpenDialog(win, {
             title: 'Abrir proyecto Subitor',
             properties: ['openFile'],
             filters: [{ name: 'Proyecto Subitor (*.subito)', extensions: ['subito'] }],
         });
+        validarEmisor(event);
         if (res.canceled || !res.filePaths[0]) return { ok: false };
         const ruta = res.filePaths[0];
         try {
+            comprobarAbierto();
             const raw = fs.readFileSync(ruta, 'utf8');
-            const data = JSON.parse(raw);
-            tiempos.validarPistas(data && data.pistas);
-            let urlVideo = null;
-            let durVideo = 0;
-            if (data.video && data.video.ruta && fs.existsSync(data.video.ruta)) {
-                urlVideo = registrarVideo(data.video.ruta);
-                durVideo = ffmpeg.duracion(bins.ffprobe, data.video.ruta);
-            }
+            const documento = proyectos.prepararProyecto(JSON.parse(raw));
+            const medio = await prepararVideoProyecto(documento, ruta, { ...deps, registrarVideo: (p) => registrarMedio(event, p) });
+            validarEmisor(event);
+            comprobarAbierto();
             return {
                 ok: true,
                 ruta,
                 nombre: path.basename(ruta),
-                datos: data,
-                videoInfo: urlVideo ? { url: urlVideo, duracion: durVideo } : null,
+                datos: documento,
+                ...medio,
             };
         } catch (e) {
             throw new Error('No se pudo abrir el proyecto: ' + e.message);
         }
     });
 
-    ipcMain.handle('subitor:get-estado', () => estadoCompleto(deps));
+    manejar('subitor:get-estado', () => estadoCompleto(deps));
 
-    ipcMain.handle('subitor:transcribe', async (event, opts = {}) => {
+    manejar('subitor:transcribe', async (event, opciones) => {
+        comprobarAbierto();
+        const opts = validarOpcionesTranscripcion(opciones);
         if (trabajoActivo) throw new Error('Ya hay una transcripción en curso. Espera a que termine o cancélala.');
-        const operacionId = typeof opts.operacionId === 'string' && opts.operacionId ? opts.operacionId : undefined;
-        const videoPath = opts.ruta || opts.videoPath;
-        if (!videoPath) throw Object.assign(new Error('Sin video cargado'), { codigo: 'SIN_VIDEO' });
+        const { operacionId } = opts;
+        if (!license.isPremium() && opts.modelo !== 'ggml-small.bin') throw new Error('El modelo solicitado requiere Premium.');
+        const videoPath = medios.resolver(event.sender, opts.ruta);
         if (!bins.whisper) throw Object.assign(new Error('whisper-cli.exe no encontrado. Ejecuta scripts/sync-binaries.ps1'), { codigo: 'SIN_BINARIOS' });
 
-        const modelo = paths.modelo(opts.modelo) || paths.modelo('ggml-small.bin');
-        if (!modelo) throw Object.assign(new Error('No hay modelo de Whisper (.bin) en resources/models'), { codigo: 'SIN_MODELO' });
+        const modelo = paths.modelo(opts.modelo);
+        if (!modelo) throw new Error('El modelo solicitado no está disponible.');
 
         // Guardia de traducción: con un modelo English-only (ggml-*.en.bin) whisper-cli
         // IGNORA --translate (avisa por stderr y termina con código 0). No pasamos el flag
@@ -138,8 +191,11 @@ function register(deps) {
             trabajo.comprobar();
             await ffmpeg.extraerAudio(bins.ffmpeg, videoPath, wav, { signal: trabajo.signal });
             trabajo.comprobar();
+            validarEmisor(event);
+            if (paths.modelo(opts.modelo) !== modelo) throw new Error('El modelo solicitado dejó de estar disponible.');
 
             const premium = license.isPremium();
+            if (!premium && opts.modelo !== 'ggml-small.bin') throw new Error('El modelo solicitado requiere Premium.');
             // Se mantiene el consumo previo a Whisper, sin reembolso si luego falla.
             const q = quota.consumir(premium);
             if (!q.ok) {
@@ -150,18 +206,20 @@ function register(deps) {
                 whisperExe: bins.whisper,
                 modeloPath: modelo,
                 audioPath: wav,
-                language: opts.language || 'auto',
-                maxChars: opts.maxChars || 42,
+                language: opts.language,
+                maxChars: opts.maxChars,
                 traducir,
                 signal: trabajo.signal,
                 onProgress: (p) => {
-                    if (trabajoActivo !== trabajo || trabajo.signal.aborted) return;
+                    if (estaCerrando() || trabajoActivo !== trabajo || trabajo.signal.aborted) return;
+                    try { validarEmisor(event); } catch (e) { trabajo.cancelar(); return; }
                     if (typeof event.sender.isDestroyed === 'function' && event.sender.isDestroyed()) return;
                     event.sender.send('subitor:transcribe-progress', operacionId === undefined ? p : { operacionId, progreso: p });
                 },
             });
             srtTmp = resultado.srtPath;
             trabajo.comprobar();
+            validarEmisor(event);
             tiempos.validarSubtitulos(resultado.subtitulos);
             return { ok: true, subtitulos: resultado.subtitulos, srt: resultado.srtPath, cuota: q, traducido: traducir, aviso,
                 ...(operacionId === undefined ? {} : { operacionId }) };
@@ -170,11 +228,12 @@ function register(deps) {
                 if (ruta) try { fs.unlinkSync(ruta); } catch (e) {}
             }
             if (trabajoActivo === trabajo) trabajoActivo = null;
+            trabajo.finalizar();
         }
     });
 
     // Exportar texto plano (SRT/VTT) — FREE, sin límite.
-    ipcMain.handle('subitor:guardar-texto', async (event, { contenido, nombre }) => {
+    manejar('subitor:guardar-texto', async (event, { contenido, nombre }) => {
         const win = BrowserWindow.fromWebContents(event.sender);
         const ext = path.extname(nombre || '').replace('.', '') || 'txt';
         if (ext.toLowerCase() === 'srt') whisper.parsearSrt(contenido);
@@ -183,13 +242,14 @@ function register(deps) {
             defaultPath: nombre || `subtitulos.${ext}`,
             filters: [{ name: ext.toUpperCase(), extensions: [ext] }],
         });
+        validarEmisor(event);
         if (res.canceled || !res.filePath) return { ok: false };
         fs.writeFileSync(res.filePath, contenido, 'utf8');
         return { ok: true, ruta: res.filePath };
     });
 
     // Exportar ASS — PREMIUM (el producto). Se valida en el proceso principal.
-    ipcMain.handle('subitor:export-ass', async (event, { subs, modo, plantilla, overrides, titulo, nombre }) => {
+    manejar('subitor:export-ass', async (event, { subs, modo, plantilla, overrides, titulo, nombre }) => {
         if (!license.isPremium()) {
             throw Object.assign(new Error('Exportar ASS requiere Premium (pago único).'), { codigo: 'ASS_REQUIERE_PREMIUM' });
         }
@@ -202,29 +262,29 @@ function register(deps) {
             overrides,
             titulo: titulo || 'Subitor',
         });
-
         const win = BrowserWindow.fromWebContents(event.sender);
         const res = await dialog.showSaveDialog(win, {
             title: 'Exportar ASS',
             defaultPath: nombre || 'subtitulos.ass',
             filters: [{ name: 'ASS', extensions: ['ass'] }],
         });
+        validarEmisor(event);
         if (res.canceled || !res.filePath) return { ok: false };
         fs.writeFileSync(res.filePath, contenido, 'utf8');
         return { ok: true, ruta: res.filePath };
     });
 
-    ipcMain.handle('subitor:activar-licencia', (event, { codigo }) => {
+    manejar('subitor:activar-licencia', (event, { codigo }) => {
         return license.activar(codigo);
     });
 
-    ipcMain.handle('subitor:get-estilos', () => ass.estilos());
+    manejar('subitor:get-estilos', () => ass.estilos());
 
     // Resolver el estilo final (modo + plantilla + personalización) para el preview.
     // Misma función que usa el export: garantiza "lo que ves es lo que se exporta".
-    ipcMain.handle('subitor:resolver-estilo', (_event, opts) => ass.resolverEstilo(opts || {}));
+    manejar('subitor:resolver-estilo', (_event, opts) => ass.resolverEstilo(opts || {}));
 
-    ipcMain.handle('subitor:cancel-transcribe', (event, opts = {}) => {
+    manejar('subitor:cancel-transcribe', (event, opts = {}) => {
         const trabajo = trabajoActivo;
         if (!trabajo) return { ok: true, enProceso: false };
         if (!opts || typeof opts.operacionId !== 'string' || !opts.operacionId ||
@@ -241,8 +301,8 @@ function estadoCompleto(deps) {
     const premium = license.isPremium();
     // `soloIngles` lo calcula el main (misma guardia esModeloSoloIngles que usa el export
     // de transcripción) para que la UI no tenga que reimplementar la regla del nombre.
-    const disponibles = paths.listarModelos().map(
-        (m) => Object.assign({}, m, { soloIngles: whisper.esModeloSoloIngles(m.nombre) })
+    const disponibles = paths.listarModelos().filter((m) => esNombreModelo(m.nombre)).map(
+        (m) => ({ nombre: m.nombre, tamano: m.tamano, soloIngles: whisper.esModeloSoloIngles(m.nombre) })
     );
     const permitidos = premium ? disponibles : disponibles.filter((m) => m.nombre === 'ggml-small.bin');
     return {

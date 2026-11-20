@@ -60,6 +60,7 @@ async function cargarRenderer() {
         vm.runInContext(fs.readFileSync(ruta, 'utf8'), context, { filename: ruta });
     };
     cargar('../../shared/timestamps.js');
+    cargar('../../shared/proyectos.js');
     cargar('license.js');
     cargar('editor.js');
     // Se ejercita la lógica real; el dibujo de la lista y el timeline queda fuera de F01.

@@ -66,7 +66,7 @@ async function cargarRenderer() {
         hidden: false, getElementById: el, createElement: (tag) => new Elemento(tag),
     });
     const context = vm.createContext({ window, document, console, setTimeout: () => 0, clearTimeout() {} });
-    for (const nombre of ['../../shared/timestamps.js', 'license.js', 'export.js', 'editor.js', 'timeline.js', 'app.js']) {
+    for (const nombre of ['../../shared/timestamps.js', '../../shared/proyectos.js', 'license.js', 'export.js', 'editor.js', 'timeline.js', 'app.js']) {
         const ruta = path.join(__dirname, '..', 'src/renderer/js', nombre);
         vm.runInContext(fs.readFileSync(ruta, 'utf8'), context, { filename: ruta });
         if (nombre === 'editor.js') window.AppEditor.render = () => {};

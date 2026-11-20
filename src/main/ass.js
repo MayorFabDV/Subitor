@@ -1,5 +1,6 @@
 'use strict';
 const tiempos = require('../shared/timestamps');
+const RESOLUCION_ASS = { ancho: 1920, alto: 1080 };
 
 // Motor SRT->ASS (port JS de backend/modules/generar_ass.py de Loquendo Studio).
 // ASS es el producto premium de Subitor; este módulo es el corazón exportable.
@@ -10,11 +11,7 @@ const tiempos = require('../shared/timestamps');
 
 function formatearTiempoAss(segundos) {
     const unidades = tiempos.unidadesDeTiempo(segundos, 100);
-    const horas = Math.floor(unidades / 360000);
-    const minutos = Math.floor((unidades % 360000) / 6000);
-    const segs = Math.floor((unidades % 6000) / 100);
-    const centesimas = unidades % 100;
-    return `${horas}:${String(minutos).padStart(2, '0')}:${String(segs).padStart(2, '0')}.${String(centesimas).padStart(2, '0')}`;
+    return tiempos.formatearUnidadesDeTiempo(unidades, 100);
 }
 
 // ASS serializa los colores como &HAABBGGRR (alfa + BGR), orden INVERSO al de CSS.
@@ -92,8 +89,24 @@ const POSICION_POR_ALIGNMENT = { 2: 'abajo', 5: 'centro', 8: 'arriba' };
 // Defaults ASS del Style (Alignment/Margenes) cuando el modo no los define.
 const ASS_DEFAULTS = { alignment: 2, marginL: 10, marginR: 10, marginV: 40 };
 
+// Solo texto de usuario, nunca overrides generados por la aplicación.
+// ASS no tiene un escape literal universal: \\ no escapa \N y \{ / \}
+// son extensiones de libass que VSFilter puede interpretar como comandos.
+// Política portable: llaves fullwidth U+FF5B/U+FF5D y barra U+FF3C solo
+// ante N/n/h literales. El resto de Unicode y de las barras se conserva.
+function serializarTextoAss(texto) {
+    if (texto.includes('\0')) throw new Error('El texto ASS no admite NUL (U+0000).');
+    // Una sola pasada: el \N creado por un salto real no se vuelve a neutralizar.
+    return texto.replace(/\r\n|[\r\n{}]|\\(?=[Nnh])/g, (secuencia) => {
+        if (secuencia === '{') return '｛';
+        if (secuencia === '}') return '｝';
+        if (secuencia === '\\') return '＼';
+        return '\\N';
+    });
+}
+
 function aplicarEfectos(texto, estilo) {
-    const t = String(texto || '').trim();
+    const t = texto;
     if (!t) return t;
     const ent = Math.max(0, Math.round(Number(estilo.fadeIn) || 0));
     const sal = Math.max(0, Math.round(Number(estilo.fadeOut) || 0));
@@ -203,6 +216,7 @@ function resolverEstilo({ modo = 'normal', plantilla: nombrePlantilla, overrides
 // Estilos completos para que el renderer pinte el preview en vivo igual que el export ASS.
 function estilos() {
     return {
+        resolucion: { ...RESOLUCION_ASS },
         modos: ESTILOS,
         fuentes: FUENTES,
         fuenteSegura: FUENTE_SEGURA,
@@ -222,8 +236,8 @@ function generar(subs, { modo = 'normal', plantilla: nombrePlantilla, overrides,
     salida.push('[Script Info]');
     salida.push(`Title: ${titulo}`);
     salida.push('ScriptType: v4.00+');
-    salida.push('PlayResX: 1920');
-    salida.push('PlayResY: 1080');
+    salida.push(`PlayResX: ${RESOLUCION_ASS.ancho}`);
+    salida.push(`PlayResY: ${RESOLUCION_ASS.alto}`);
     salida.push('ScaledBorderAndShadow: yes');
     salida.push('');
     salida.push('[V4+ Styles]');
@@ -241,13 +255,15 @@ function generar(subs, { modo = 'normal', plantilla: nombrePlantilla, overrides,
     salida.push('Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text');
 
     for (const s of subs || []) {
-        const texto = String(s.text || '').trim();
-        if (!texto) continue;
-        const textoFinal = limpiar ? limpiarRepeticiones(texto) : texto;
-        tiempos.validarIntervaloExportable(s.start, s.end, 100);
-        const inicio = formatearTiempoAss(s.start);
-        const fin = formatearTiempoAss(s.end);
-        salida.push(`Dialogue: 0,${inicio},${fin},Default,,0,0,0,,${aplicarEfectos(textoFinal, estilo)}`);
+        const texto = String(s.text || '');
+        if (!texto.trim()) continue;
+        // La limpieza opcional actúa sobre cada línea, sin borrar sus saltos.
+        const textoFinal = limpiar ? texto.split(/\r\n|[\r\n]/).map(limpiarRepeticiones).join('\n') : texto;
+        const textoAss = serializarTextoAss(textoFinal);
+        const unidades = tiempos.validarIntervaloExportable(s.start, s.end, 100);
+        const inicio = tiempos.formatearUnidadesDeTiempo(unidades.start, 100);
+        const fin = tiempos.formatearUnidadesDeTiempo(unidades.end, 100);
+        salida.push(`Dialogue: 0,${inicio},${fin},Default,,0,0,0,,${aplicarEfectos(textoAss, estilo)}`);
     }
 
     return salida.join('\n');

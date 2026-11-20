@@ -8,14 +8,51 @@
 </head>
 <body>
     <header class="barra">
-        <h1>Subitor</h1>
-        <span id="estadoPill" class="pill pill-free">FREE</span>
-        <span id="cuotaTexto" class="nota"></span>
+        <div class="barra-marca">
+            <h1>Subitor</h1>
+            <span id="estadoPill" class="pill pill-free">FREE</span>
+        </div>
+        <span id="cuotaTexto" class="nota cuota-badge"></span>
         <span class="spacer"></span>
-        <button id="btnAbrirProyecto" class="btn btn-sm" type="button" title="Abrir proyecto (.subito) [Ctrl + O]">Abrir Proyecto</button>
-        <button id="btnGuardarProyecto" class="btn btn-sm" type="button" title="Guardar proyecto (.subito) [Ctrl + S]">Guardar Proyecto</button>
-        <button id="btnAtajos" class="btn btn-sm" type="button" title="Ver atajos de teclado">Atajos ⌨️</button>
-        <button id="btnLicencia" class="btn btn-sm" type="button">Licencia Premium</button>
+        <div class="grupo-herramientas barra-acciones">
+            <div class="btn-group">
+                <button id="btnAbrirProyecto" class="btn btn-sm" type="button" title="Abrir proyecto (.subito) [Ctrl + O]">
+                    <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H20a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2"/>
+                    </svg>
+                    <span>Abrir Proyecto</span>
+                </button>
+                <button id="btnGuardarProyecto" class="btn btn-sm" type="button" title="Guardar proyecto (.subito) [Ctrl + S]">
+                    <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M15.2 3a2 2 0 0 1 1.4.6l3.8 3.8a2 2 0 0 1 .6 1.4V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/>
+                        <path d="M17 21v-7a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v7"/>
+                        <path d="M7 3v4a1 1 0 0 0 1 1h7"/>
+                    </svg>
+                    <span>Guardar Proyecto</span>
+                </button>
+            </div>
+            <span class="sep"></span>
+            <button id="btnAtajos" class="btn btn-sm" type="button" title="Ver atajos de teclado [Ctrl + /]">
+                <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <rect width="20" height="16" x="2" y="4" rx="2"/>
+                    <path d="M6 8h.001"/>
+                    <path d="M10 8h.001"/>
+                    <path d="M14 8h.001"/>
+                    <path d="M18 8h.001"/>
+                    <path d="M8 12h.001"/>
+                    <path d="M12 12h.001"/>
+                    <path d="M16 12h.001"/>
+                    <path d="M7 16h10"/>
+                </svg>
+                <span>Atajos</span>
+            </button>
+            <button id="btnLicencia" class="btn btn-sm btn-premium" type="button" title="Gestionar licencia Premium de Subitor">
+                <svg class="ui-icon icon-gold" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>
+                </svg>
+                <span>Licencia Premium</span>
+            </button>
+        </div>
     </header>
 
     <main class="contenedor">
@@ -25,8 +62,33 @@
             <div class="toolbar">
                 <div class="grupo-herramientas">
                     <span class="grupo-label">Medios</span>
-                    <button id="btnImportar" class="btn btn-primario btn-sm" type="button">🎬 Importar Video</button>
-                    <button id="btnImportarSRT" class="btn btn-sm" type="button" title="Importar archivo .srt existente">Importar SRT</button>
+                    <button id="btnImportar" class="btn btn-primario btn-sm" type="button" title="Importar archivo de video o audio local">
+                        <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="m22 8-6 4 6 4V8Z"/>
+                            <rect width="14" height="12" x="2" y="6" rx="2"/>
+                        </svg>
+                        <span>Importar Video</span>
+                    </button>
+                    <button id="btnImportarSRT" class="btn btn-sm" type="button" title="Reemplazar los subtítulos de la pista activa con un archivo .srt">
+                        <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/>
+                            <path d="M14 2v4a2 2 0 0 0 2 2h4"/>
+                            <path d="M10 9H8"/>
+                            <path d="M16 13H8"/>
+                            <path d="M16 17H8"/>
+                        </svg>
+                        <span>Importar SRT</span>
+                    </button>
+                    <button id="btnImportarSRTEnCabezal" class="btn btn-sm btn-cabezal" type="button" title="Agregar un archivo .srt en la posición actual del cabezal sin reemplazar los subtítulos existentes">
+                        <svg class="ui-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M11 12H3"/>
+                            <path d="M16 6H3"/>
+                            <path d="M16 18H3"/>
+                            <path d="M18 9v6"/>
+                            <path d="M21 12h-6"/>
+                        </svg>
+                        <span>Insertar en cabezal</span>
+                    </button>
                 </div>
 
                 <span class="sep"></span>
@@ -110,14 +172,30 @@
             <div class="panel-titulo">
                 <h2>Subtítulos</h2>
                 <span id="tiempoActual" class="badge-tiempo">00:00.000</span>
+                <div class="btn-group" role="group" aria-label="Historial de cambios">
+                    <button id="btnDeshacer" class="btn btn-sm btn-icon-only" type="button" title="Deshacer último cambio [Ctrl + Z]" aria-label="Deshacer" disabled>
+                        <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="M9 14 4 9l5-5"/>
+                            <path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5v0a5.5 5.5 0 0 1-5.5 5.5H11"/>
+                        </svg>
+                    </button>
+                    <button id="btnRehacer" class="btn btn-sm btn-icon-only" type="button" title="Rehacer cambio [Ctrl + Y]" aria-label="Rehacer" disabled>
+                        <svg class="ui-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <path d="m15 14 5-5-5-5"/>
+                            <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5v0A5.5 5.5 0 0 0 9.5 20H13"/>
+                        </svg>
+                    </button>
+                </div>
                 <span class="spacer"></span>
                 <div class="grupo-herramientas">
-                    <label class="campo-inline">Pista:
-                        <select id="selPista" disabled>
+                    <div id="selectorPistas" class="selector-pistas" role="tablist" aria-label="Pista activa de subtítulos">
+                        <button id="tabPistaOriginal" class="tab-pista activa" role="tab" aria-selected="true" type="button" data-pista="original">Original</button>
+                        <button id="tabPistaTraduccion" class="tab-pista" role="tab" aria-selected="false" type="button" data-pista="traduccion">Traducción (EN)</button>
+                        <select id="selPista" class="sr-only" aria-hidden="true" tabindex="-1">
                             <option value="original">Original</option>
                             <option value="traduccion">Traducción (EN)</option>
                         </select>
-                    </label>
+                    </div>
                     <span class="sep"></span>
                     <button id="btnExportarSRT" class="btn btn-sm" type="button" disabled title="Exportar la pista activa en formato SRT">SRT</button>
                     <button id="btnExportarASS" class="btn btn-sm btn-premium" type="button" disabled title="Exportar la pista activa con estilo ASS (Premium)">ASS</button>
@@ -203,6 +281,7 @@
     </div>
 
     <script src="../shared/timestamps.js"></script>
+    <script src="../shared/proyectos.js"></script>
     <script src="js/license.js"></script>
     <script src="js/export.js"></script>
     <script src="js/editor.js"></script>

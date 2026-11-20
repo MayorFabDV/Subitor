@@ -62,7 +62,7 @@ async function cargarRenderer() {
         window, document: { getElementById: el, createElement: (tag) => new Elemento(tag) },
         console, setTimeout: () => 0, clearTimeout() {},
     });
-    for (const nombre of ['../../shared/timestamps.js', 'license.js', 'editor.js', 'app.js']) {
+    for (const nombre of ['../../shared/timestamps.js', '../../shared/proyectos.js', 'license.js', 'editor.js', 'app.js']) {
         const ruta = path.join(__dirname, '..', 'src/renderer/js', nombre);
         vm.runInContext(fs.readFileSync(ruta, 'utf8'), context, { filename: ruta });
     }

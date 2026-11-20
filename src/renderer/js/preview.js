@@ -41,44 +41,128 @@ const AppPreview = {
     _timerOcultar: null,
     _timerResolver: null,
     _pendiente: null,
+    _activa: false,
+    _ciclo: 0,
+    _generacionFade: 0,
+    _contexto: null,
+    _escuchas: [],
+    _generacionEstilo: 0,
+    _inicializacion: null,
+    _observadorTamanio: null,
 
-    async init() {
+    init() {
+        this._limpiar();
+        this._activa = true;
+        this._inicializacion = this._iniciar(this._ciclo);
+        return this._inicializacion;
+    },
+
+    async _iniciar(ciclo) {
+        const revisionInicial = this._generacionEstilo;
         this.overlay = $('videoOverlay');
         this.texto = $('subTexto');
         this.videoEl = $('videoPlayer');
         try {
             const est = await window.subitor.getEstilos();
+            if (!this._vigente(ciclo)) return;
             if (est) this.estilos = est;
         } catch (e) {
             console.error('No se pudieron cargar los estilos para el preview:', e);
         }
+        if (!this._vigente(ciclo)) return;
         this._poblarFuentes();
         this._wire();
         // La escala depende del tamaño visible del frame: aún no se conoce al arrancar.
-        if (this.videoEl) this.videoEl.addEventListener('loadedmetadata', () => this._aplicarEstilo());
-        window.addEventListener('resize', () => this._aplicarEstilo());
-        await this.refrescarEstilo(true);
+        this._escuchar(this.videoEl, 'loadedmetadata', () => this._aplicarEstilo());
+        const sincronizarVideo = () => {
+            const video = window.App.video, el = this.videoEl;
+            if (!video || el.src !== video.url || (el.currentSrc && el.currentSrc !== video.url)) return;
+            this._sync(el.currentTime);
+        };
+        for (const evento of ['seeking', 'seeked', 'pause', 'play']) this._escuchar(this.videoEl, evento, sincronizarVideo);
+        this._escuchar(window, 'resize', () => this._aplicarEstilo());
+        this._escuchar(window, 'pagehide', () => this.destruir());
+        this._escuchar(window, 'beforeunload', () => this.destruir());
+        if (typeof ResizeObserver === 'function' && this.videoEl) {
+            this._observadorTamanio = new ResizeObserver(() => { if (this._vigente(ciclo)) this._aplicarEstilo(); });
+            this._observadorTamanio.observe(this.videoEl);
+        }
+        // No sobrescribir una personalización hecha mientras llegaba el catálogo.
+        await this.refrescarEstilo(revisionInicial === this._generacionEstilo);
+    },
+
+    _vigente(ciclo) {
+        return this._activa && this._ciclo === ciclo;
+    },
+
+    _escuchar(elemento, evento, fn) {
+        if (!elemento) return;
+        const ciclo = this._ciclo;
+        const handler = (e) => { if (this._vigente(ciclo)) return fn(e); };
+        elemento.addEventListener(evento, handler);
+        this._escuchas.push(() => elemento.removeEventListener(evento, handler));
+    },
+
+    _cancelarOcultacion() {
+        this._generacionFade++;
+        if (this._timerOcultar !== null) clearTimeout(this._timerOcultar);
+        this._timerOcultar = null;
+    },
+
+    _cancelarResolver() {
+        if (this._timerResolver !== null) clearTimeout(this._timerResolver);
+        this._timerResolver = null;
+    },
+
+    _limpiar() {
+        this._activa = false;
+        this._ciclo++;
+        this._generacionEstilo++;
+        this._cancelarOcultacion();
+        this._cancelarResolver();
+        for (const quitar of this._escuchas) quitar();
+        this._escuchas = [];
+        if (this._observadorTamanio) this._observadorTamanio.disconnect();
+        this._observadorTamanio = null;
+        this._inicializacion = null;
+        this._pendiente = null;
+        this._contexto = null;
+        this._clave = null;
+    },
+
+    destruir() {
+        this._limpiar();
+        if (this.overlay) this.overlay.hidden = true;
+        if (this.texto) {
+            this.texto.style.transitionDuration = '0s';
+            this.texto.style.opacity = '0';
+        }
     },
 
     // ======================== ESTILO (UI) ========================
     _wire() {
         // Cambiar de modo restaura su personalidad (color, fuente, posición).
-        $('selModo').addEventListener('change', () => this.refrescarEstilo(true));
-        $('btnEstiloModo').addEventListener('click', () => this.refrescarEstilo(true));
-        $('selPlantilla').addEventListener('change', () => this.refrescarEstilo(false));
+        this._escuchar($('selModo'), 'change', () => this.refrescarEstilo(true));
+        this._escuchar($('btnEstiloModo'), 'click', () => this.refrescarEstilo(true));
+        this._escuchar($('selPlantilla'), 'change', () => this.refrescarEstilo(false));
         // 'input' en los color picker = arrastre en vivo; 'change' en los desplegables.
-        $('colTexto').addEventListener('input', () => this._programarEstilo());
-        $('colContorno').addEventListener('input', () => this._programarEstilo());
-        $('selFuente').addEventListener('change', () => this.refrescarEstilo(false));
-        $('selPosicion').addEventListener('change', () => this.refrescarEstilo(false));
+        this._escuchar($('colTexto'), 'input', () => this._programarEstilo());
+        this._escuchar($('colContorno'), 'input', () => this._programarEstilo());
+        this._escuchar($('selFuente'), 'change', () => this.refrescarEstilo(false));
+        this._escuchar($('selPosicion'), 'change', () => this.refrescarEstilo(false));
     },
 
     _programarEstilo() {
-        if (this._timerResolver) clearTimeout(this._timerResolver);
-        this._timerResolver = setTimeout(() => {
+        if (!this._activa) return;
+        this._generacionEstilo++; // el input invalida una respuesta anterior antes del debounce
+        this._cancelarResolver();
+        const ciclo = this._ciclo;
+        const timer = setTimeout(() => {
+            if (!this._vigente(ciclo) || this._timerResolver !== timer) return;
             this._timerResolver = null;
             this.refrescarEstilo(false);
         }, RESOLVER_DELAY_MS);
+        this._timerResolver = timer;
     },
 
     // Lo que el usuario ha personalizado; es lo que viaja al export ASS.
@@ -94,20 +178,29 @@ const AppPreview = {
     // Fuerza a terminar cualquier refresco pendiente y espera al resultado, para que
     // un export inmediato use los valores que hay en pantalla y no los anteriores.
     async esperar() {
-        if (this._timerResolver) {
-            clearTimeout(this._timerResolver);
-            this._timerResolver = null;
-            this.refrescarEstilo(false);
+        if (!this._activa) return;
+        const ciclo = this._ciclo;
+        if (this._inicializacion) await this._inicializacion;
+        while (this._vigente(ciclo)) {
+            if (this._timerResolver !== null) {
+                this._cancelarResolver();
+                this.refrescarEstilo(false);
+            }
+            const pendiente = this._pendiente;
+            if (pendiente) await pendiente;
+            if (this._timerResolver === null && this._pendiente === pendiente) return;
         }
-        if (this._pendiente) await this._pendiente;
     },
 
     refrescarEstilo(rellenarControles) {
-        this._pendiente = this._refrescarEstilo(rellenarControles);
+        if (!this._activa) return Promise.resolve();
+        this._cancelarResolver();
+        this._pendiente = this._refrescarEstilo(rellenarControles, this._ciclo, ++this._generacionEstilo);
         return this._pendiente;
     },
 
-    async _refrescarEstilo(rellenarControles) {
+    async _refrescarEstilo(rellenarControles, ciclo, generacion) {
+        const vigente = () => this._vigente(ciclo) && this._generacionEstilo === generacion;
         const base = {
             modo: $('selModo').value || 'normal',
             plantilla: $('selPlantilla').value || undefined,
@@ -117,19 +210,23 @@ const AppPreview = {
                 // Pide el estilo puro del modo y lo refleja en los controles, para que
                 // color/fuente/posición que se toman del modo no sean inventados aquí.
                 const delModo = await window.subitor.resolverEstilo(base);
+                if (!vigente()) return;
                 this._rellenarControles(delModo);
             }
             // Los overrides del usuario (color, fuente, posicion) van dentro de la key
             // 'overrides', NO mezclados en el nivel raíz. resolverEstilo() en ass.js
             // los espera en { modo, plantilla, overrides }, y overridesAss() los traduce.
             // El export.js ya hacía esto bien; aquí estaba la divergencia.
-            this.estilo = await window.subitor.resolverEstilo({
+            const estilo = await window.subitor.resolverEstilo({
                 ...base,
                 overrides: this.overrides(),
             });
+            if (!vigente()) return;
+            this.estilo = estilo;
         } catch (e) {
             console.error('No se pudo resolver el estilo ASS:', e);
         }
+        if (!vigente()) return;
         this._aplicarEstilo();
         this._sync();
     },
@@ -189,7 +286,16 @@ const AppPreview = {
         $('colContorno').value = this._assAHex(estilo.outlineColour);
         const sel = $('selFuente');
         const fuente = this._fuenteSegura(estilo.fontname);
-        if (sel && [...sel.options].some((o) => o.value === fuente)) sel.value = fuente;
+        if (sel) {
+            // Un proyecto puede usar una fuente resuelta por main que no figuraba
+            // en el catálogo inicial. El selector no debe perderla al exportar.
+            if (![...sel.options].some((o) => o.value === fuente)) {
+                const op = document.createElement('option');
+                op.value = op.textContent = fuente;
+                sel.appendChild(op);
+            }
+            sel.value = fuente;
+        }
         const porAlign = this.estilos.posicionPorAlignment || {};
         $('selPosicion').value = porAlign[String(estilo.alignment)] || 'abajo';
     },
@@ -203,16 +309,20 @@ const AppPreview = {
         return '#' + h.slice(6, 8) + h.slice(4, 6) + h.slice(2, 4);
     },
 
-    // Escala = altura VISIBLE del frame (sin letterbox de object-fit: contain)
-    // relativa al lienzo ASS 1080px. Así el tamaño coincide con el ASS exportado.
-    _escala() {
+    // Coordenadas CSS del frame object-fit: contain, excluyendo las bandas negras.
+    _marcoVideo() {
         const v = this.videoEl;
-        if (!v || !v.videoWidth || !v.videoHeight) return 0.56;
+        const medio = window.App.video;
+        if (!v || !medio || v.src !== medio.url || (v.currentSrc && v.currentSrc !== medio.url) || !v.videoWidth || !v.videoHeight) return null;
         const cw = v.clientWidth, ch = v.clientHeight;
-        if (cw <= 0 || ch <= 0) return 0.56;
-        const ar = v.videoWidth / v.videoHeight;
-        const visH = cw / ch > ar ? ch : cw / ar;
-        return Math.min(Math.max(visH / 1080, 0.35), 1.2);
+        if (!(cw > 0 && ch > 0)) return null;
+        const factor = Math.min(cw / v.videoWidth, ch / v.videoHeight);
+        const ancho = v.videoWidth * factor, alto = v.videoHeight * factor;
+        return { ancho, alto, izquierda: (v.offsetLeft || 0) + (cw - ancho) / 2, arriba: (v.offsetTop || 0) + (ch - alto) / 2 };
+    },
+
+    _escala(marco = this._marcoVideo()) {
+        return marco ? marco.alto / (this.estilos.resolucion || { alto: 1080 }).alto : 0.56;
     },
 
     // Estilo resuelto por el main; si el IPC falló, se replica la fusión base + plantilla.
@@ -227,13 +337,15 @@ const AppPreview = {
     },
 
     _aplicarEstilo() {
-        if (!this.texto) return;
+        if (!this._activa || !this.texto || !this.overlay) return;
         const conf = this._estilo();
-        const scale = this._escala();
+        const marco = this._marcoVideo(), scale = this._escala(marco);
+        const scaleX = marco ? marco.ancho / (this.estilos.resolucion || { ancho: 1920 }).ancho : scale;
 
         const st = this.texto.style;
         st.fontFamily = '"' + this._fuenteSegura(conf.fontname) + '", Arial, sans-serif';
-        st.fontSize = Math.max(14, Math.round((conf.fontsize || 48) * scale)) + 'px';
+        const tam = (conf.fontsize || 48) * scale;
+        st.fontSize = (marco ? tam : Math.max(14, Math.round(tam))) + 'px';
         st.color = this._assAHex(conf.primary);
         st.fontWeight = conf.bold === -1 ? '700' : '400';
         st.fontStyle = conf.italic ? 'italic' : 'normal';
@@ -254,6 +366,11 @@ const AppPreview = {
         const mL = conf.marginL != null ? conf.marginL : ASS_PREVIEW_DEFAULT.marginL;
         const mR = conf.marginR != null ? conf.marginR : ASS_PREVIEW_DEFAULT.marginR;
         const cont = this.overlay.style;
+        cont.left = (marco ? marco.izquierda : 0) + 'px';
+        cont.top = (marco ? marco.arriba : 0) + 'px';
+        cont.width = marco ? marco.ancho + 'px' : '100%';
+        cont.height = marco ? marco.alto + 'px' : '100%';
+        cont.right = cont.bottom = 'auto';
         cont.justifyContent = ['flex-end', 'center', 'flex-start'][fila];
         cont.alignItems = ['flex-start', 'center', 'flex-end'][col];
         // Los 4 márgenes se fijan siempre: el padding por defecto de .overlay
@@ -261,8 +378,8 @@ const AppPreview = {
         cont.paddingTop = fila === 2 ? Math.round(mV * scale) + 'px' : '0px';
         // En "abajo" se suma la altura de la barra de controles para no quedar tapado.
         cont.paddingBottom = fila === 0 ? Math.round(mV * scale) + CONTROLES_VIDEO_PX + 'px' : '0px';
-        cont.paddingLeft = Math.round(mL * scale) + 'px';
-        cont.paddingRight = Math.round(mR * scale) + 'px';
+        cont.paddingLeft = Math.round(mL * scaleX) + 'px';
+        cont.paddingRight = Math.round(mR * scaleX) + 'px';
     },
 
     // ======================== TEXTO Y FADE ========================
@@ -271,34 +388,58 @@ const AppPreview = {
     },
 
     refresh() {
+        if (!this._activa) return;
+        this._cancelarOcultacion();
         this._clave = null;
         this._sync(window.App.current);
     },
 
+    _contextoActual() {
+        const app = window.App;
+        return [app.pistas, app.pistaActiva, app.pistas && app.pistas[app.pistaActiva], app.subs, app.video];
+    },
+
+    _mismoContexto(a, b) {
+        return !!a && a.every((valor, i) => valor === b[i]);
+    },
+
     _sync(tiempo) {
-        if (!this.overlay) return;
+        if (!this._activa || !this.overlay || !this.texto) return;
+        const contexto = this._contextoActual();
+        if (!this._mismoContexto(this._contexto, contexto)) {
+            this._cancelarOcultacion();
+            this._contexto = contexto;
+        }
         const t = tiempo != null ? tiempo : window.App.current;
-        const s = window.App.subs.find((x) => t >= x.start && t < x.end);
-        const texto = s ? String(s.text || '').trim() : '';
+        const textos = window.App.subs.filter((x) => t >= x.start && t < x.end)
+            .map((s) => String(s.text || '')).filter((texto) => texto.trim());
+        // Con el estilo global de Subitor, abajo los eventos posteriores quedan
+        // encima del primero; centro y arriba conservan el orden de lectura.
+        if ((this._estilo().alignment || 2) <= 3) textos.reverse();
+        const texto = textos.join('\n');
         if (!texto) {
             if (!this.overlay.hidden) this._desvanecer();
             return;
         }
+        const saliendo = this._timerOcultar !== null || this.texto.style.opacity === '0';
+        // También con overlay visible: aún puede estar terminando la salida de A.
+        this._cancelarOcultacion();
         if (texto !== this._clave) {
             this._clave = texto;
             this.texto.textContent = texto;
         }
         if (this.overlay.hidden) this._aparecer();
-        else this.texto.style.opacity = '1';
+        else {
+            // Interrumpir una salida no fuerza opacidad cero ni un nuevo reflow.
+            if (saliendo) this.texto.style.transitionDuration = (Math.max(0, Math.round(this._estilo().fadeIn) || 0) / 1000) + 's';
+            this.texto.style.opacity = '1';
+        }
     },
 
     // Fade de entrada del modo actual: el mismo \fad(entrada,salida) que se exporta.
     _aparecer() {
         const ms = Math.max(0, Math.round(this._estilo().fadeIn) || 0);
-        if (this._timerOcultar) {
-            clearTimeout(this._timerOcultar);
-            this._timerOcultar = null;
-        }
+        this._cancelarOcultacion();
         const st = this.texto.style;
         st.transitionDuration = (ms / 1000) + 's';
         st.opacity = '0';
@@ -309,15 +450,21 @@ const AppPreview = {
 
     // Fade de salida del modo actual. El overlay se oculta al terminar la transición.
     _desvanecer() {
+        if (this._timerOcultar !== null) return; // no retrasar el fade en cada timeupdate
         const ms = Math.max(0, Math.round(this._estilo().fadeOut) || 0);
-        if (this._timerOcultar) clearTimeout(this._timerOcultar);
         const st = this.texto.style;
         st.transitionDuration = (ms / 1000) + 's';
         st.opacity = '0';
-        this._timerOcultar = setTimeout(() => {
-            this.overlay.hidden = true;
+        if (!ms) { this.overlay.hidden = true; return; }
+        const generacion = this._generacionFade, ciclo = this._ciclo;
+        const overlay = this.overlay, texto = this.texto, contexto = this._contexto;
+        const timer = setTimeout(() => {
+            if (!this._vigente(ciclo) || generacion !== this._generacionFade || this._timerOcultar !== timer) return;
             this._timerOcultar = null;
+            if (overlay !== this.overlay || texto !== this.texto || !this._mismoContexto(contexto, this._contextoActual())) return;
+            overlay.hidden = true;
         }, ms);
+        this._timerOcultar = timer;
     },
 };
 

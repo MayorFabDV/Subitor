@@ -52,6 +52,7 @@ async function renderer() {
     });
     const compartido = path.join(raiz, 'src/shared/timestamps.js');
     vm.runInContext(fs.readFileSync(compartido, 'utf8'), context);
+    vm.runInContext(fs.readFileSync(path.join(raiz, 'src/shared/proyectos.js'), 'utf8'), context);
     for (const nombre of ['license.js', 'export.js', 'editor.js', 'app.js']) {
         const ruta = path.join(raiz, 'src/renderer/js', nombre);
         vm.runInContext(fs.readFileSync(ruta, 'utf8'), context, { filename: ruta });
@@ -98,7 +99,9 @@ function main() {
         require: (nombre) => nombre === 'electron' ? electron : nombre === 'fs' ? fakeFs : requerir(nombre),
     });
     vm.runInContext(fs.readFileSync(ruta, 'utf8'), context, { filename: ruta });
+    const ipcPrueba = require('./fixtures/ipc-autorizado.cjs').crearIpcPrueba();
     const deps = {
+        validarEmisor: ipcPrueba.validarEmisor, medios: ipcPrueba.medios,
         paths: { modelo: () => '/virtual/model.bin', dirTemp: () => '/virtual' },
         bins: { whisper: '/virtual/whisper.exe', ffmpeg: '/virtual/ffmpeg.exe' },
         ffmpeg: { extraerAudio: async () => {}, duracion: () => 10 },
@@ -112,7 +115,7 @@ function main() {
         contenido: (valor) => { contenido = valor; },
         dialogos: () => dialogosGuardar,
         registros: () => registrosVideo,
-        ejecutar: (nombre, datos) => handlers[`subitor:${nombre}`]({ sender: { send() {} } }, datos),
+        ejecutar: (nombre, datos) => handlers[`subitor:${nombre}`](ipcPrueba.evento(), datos),
     };
 }
 
