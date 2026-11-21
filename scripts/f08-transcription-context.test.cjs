@@ -337,6 +337,39 @@ test('F08: no se inicia B mientras sigue pendiente la confirmación de cancelaci
     assert.equal(r.app.subs[0].text, 'B autorizado');
 });
 
+test('Traducción: un fallo nativo que menciona una ruta cancelados no se presenta como cancelación del usuario', async () => {
+    const r = await renderer(), a = r.iniciar(true);
+    a.trabajo.reject(Error('ffmpeg falló: no se pudo leer C:\\Videos\\cancelados\\prueba.mp4'));
+    await a.tarea;
+    assert.match(r.aviso(), /^Error:.*ffmpeg/);
+    assert.equal(r.cancelaciones(), 0); assert.equal(r.progresoVisible()[0], true);
+});
+
+test('Traducción: un aborto no solicitado se informa como interrupción inesperada y no como acción del usuario', async () => {
+    const r = await renderer(), a = r.iniciar(true);
+    a.trabajo.reject(Error('Transcripción cancelada.')); await a.tarea;
+    assert.match(r.aviso(), /^Error:.*sin.*cancelación.*usuario/i);
+    assert.equal(r.cancelaciones(), 0);
+});
+
+test('Traducción: el rechazo IPC de seguridad no se oculta bajo el mensaje de cancelación', async () => {
+    const r = await renderer(), a = r.iniciar(true);
+    a.trabajo.reject(Error('Transcripción cancelada por seguridad: Solicitud IPC no autorizada.')); await a.tarea;
+    assert.match(r.aviso(), /^Error:.*IPC.*autorizad/i); assert.equal(r.cancelaciones(), 0);
+});
+
+test('Traducción/Fase 3: reflejar las pestañas no emite change ni cancela la selección automática del resultado', async () => {
+    const r = await renderer(); r.el('selIdioma').value = 'auto'; let cambios = 0;
+    r.el('selPista').addEventListener('change', () => cambios++);
+    const a = r.iniciar(true); r.context.refreshBotones(); r.context.sincronizarPistasUI();
+    await r.el('tabPistaOriginal').emitir('click');
+    assert.equal(r.cancelaciones(), 0); assert.equal(cambios, 0);
+    assert.doesNotThrow(() => require('../src/main/ipc-seguro').validarOpcionesTranscripcion(a.trabajo.opts));
+    a.trabajo.resolve(resultado('English translation')); await a.tarea;
+    assert.equal(r.app.pistaActiva, 'traduccion'); assert.equal(r.el('selPista').value, 'traduccion');
+    assert.equal(r.app.pistas.original.subs[0].text, 'Original A'); assert.equal(cambios, 0); assert.equal(r.cancelaciones(), 0);
+});
+
 test('F08: preload correlaciona el progreso y mantiene el callback numérico', async () => {
     const r = await renderer();
     const recibidos = [];

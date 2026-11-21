@@ -97,9 +97,7 @@ function ipc() {
     let premium = true, modeloDisponible = true, extraer = async () => {}, transcribir = async (opts) => ({
         srtPath: opts.audioPath.slice(0, -4) + '-sub.srt', subtitulos: [{ start: 0, end: 1, text: 'resultado' }],
     });
-    const permiso = (e) => {
-        if (!e || e.sender !== emisor || e.senderFrame !== frame || frame.url !== urlUI || emisor.isDestroyed()) throw Error('Solicitud IPC no autorizada.');
-    };
+    const permiso = require('../src/main/ipc-seguro').crearValidadorEmisor((sender) => sender === emisor);
     const medios = {
         registrar(sender, ruta) { let mapa = mediosPermitidos.get(sender); if (!mapa) { mapa = new Map(); mediosPermitidos.set(sender, mapa); } mapa.set(ruta, ruta); return ruta; },
         resolver(sender, ruta) { const real = mediosPermitidos.get(sender)?.get(ruta); if (!real) throw Error('Medio no autorizado.'); return real; },
@@ -213,7 +211,45 @@ test('F17 IPC: perder el origen durante Whisper cancela solo ese trabajo sin lib
     r.frame.url = urlUI;
     await assert.rejects(r.ejecutar('transcribe', r.opciones({ operacionId: 'B' })), /curso/);
     d.resolve({ srtPath: argumentos.audioPath.slice(0, -4) + '-sub.srt', subtitulos: [] });
-    await assert.rejects(primera, /cancelada/i);
+    await assert.rejects(primera, /IPC.*autorizad/i);
     r.whisper(async (opts) => ({ srtPath: opts.audioPath.slice(0, -4) + '-sub.srt', subtitulos: [] }));
     assert.equal((await r.ejecutar('transcribe', r.opciones({ operacionId: 'C' }))).ok, true);
+});
+
+test('Traducción: el contexto autorizado no depende del getter transitorio del evento IPC durante el progreso', async () => {
+    const r = ipc(); let eventoDisponible = true;
+    Object.defineProperty(r.evento, 'senderFrame', { get: () => eventoDisponible ? r.frame : null });
+    r.whisper(async (opts) => {
+        // El mensaje dejó de exponer su metadata; el frame que originó la llamada
+        // sigue siendo el principal vivo, con el mismo URL y WebContents.
+        eventoDisponible = false; opts.onProgress(50);
+        assert.equal(opts.signal.aborted, false, 'un progreso legítimo no debe autocancelarse');
+        return { srtPath: opts.audioPath.slice(0, -4) + '-sub.srt', subtitulos: [{ start: 0, end: 1, text: 'English translation' }] };
+    });
+    const resultado = await r.ejecutar('transcribe', r.opciones({ traducir: true }));
+    assert.equal(resultado.traducido, true); assert.equal(r.mensajes[0][1].progreso, 50);
+});
+
+test('Traducción: un rechazo real del emisor durante progreso conserva la causa IPC tras abortar el proceso', async () => {
+    const r = ipc();
+    r.whisper(async (opts) => {
+        r.frame.url = 'https://ejemplo.invalid/'; opts.onProgress(50);
+        assert.equal(opts.signal.aborted, true);
+        return { srtPath: opts.audioPath.slice(0, -4) + '-sub.srt', subtitulos: [] };
+    });
+    await assert.rejects(r.ejecutar('transcribe', r.opciones({ traducir: true })), /IPC.*autorizad/i);
+    assert.equal(r.mensajes.length, 0);
+});
+
+test('Traducción: conservar el frame de origen no autoriza un frame principal sustituido', async () => {
+    const r = ipc();
+    r.whisper(async (opts) => {
+        r.emisor.mainFrame = { url: urlUI };
+        opts.onProgress(50);
+        assert.equal(opts.signal.aborted, true);
+        // Simular el rechazo del subproceso al recibir AbortSignal, no un éxito.
+        throw new Error('Transcripción cancelada.');
+    });
+    await assert.rejects(r.ejecutar('transcribe', r.opciones({ traducir: true })), /IPC.*autorizad/i);
+    assert.equal(r.mensajes.length, 0);
 });

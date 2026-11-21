@@ -152,6 +152,10 @@ function register(deps) {
     manejar('subitor:get-estado', () => estadoCompleto(deps));
 
     manejar('subitor:transcribe', async (event, opciones) => {
+        // Retener la identidad de origen, no el getter del mensaje IPC. La guardia
+        // sigue comprobando el frame principal y sus URLs vigentes tras cada espera.
+        event = { sender: event.sender, senderFrame: event.senderFrame };
+        validarEmisor(event);
         comprobarAbierto();
         const opts = validarOpcionesTranscripcion(opciones);
         if (trabajoActivo) throw new Error('Ya hay una transcripción en curso. Espera a que termine o cancélala.');
@@ -185,6 +189,7 @@ function register(deps) {
         let wav = null;
         let srtPrevisto = null;
         let srtTmp = null;
+        let errorEmisor = null;
         try {
             wav = path.join(paths.dirTemp(), `audio-${trabajo.id}.wav`);
             srtPrevisto = wav.slice(0, -4) + '-sub.srt';
@@ -212,7 +217,7 @@ function register(deps) {
                 signal: trabajo.signal,
                 onProgress: (p) => {
                     if (estaCerrando() || trabajoActivo !== trabajo || trabajo.signal.aborted) return;
-                    try { validarEmisor(event); } catch (e) { trabajo.cancelar(); return; }
+                    try { validarEmisor(event); } catch (e) { errorEmisor = e; trabajo.cancelar(); return; }
                     if (typeof event.sender.isDestroyed === 'function' && event.sender.isDestroyed()) return;
                     event.sender.send('subitor:transcribe-progress', operacionId === undefined ? p : { operacionId, progreso: p });
                 },
@@ -223,6 +228,9 @@ function register(deps) {
             tiempos.validarSubtitulos(resultado.subtitulos);
             return { ok: true, subtitulos: resultado.subtitulos, srt: resultado.srtPath, cuota: q, traducido: traducir, aviso,
                 ...(operacionId === undefined ? {} : { operacionId }) };
+        } catch (e) {
+            // El aborto nativo no debe ocultar el motivo que lo provocó.
+            throw errorEmisor || e;
         } finally {
             for (const ruta of new Set([wav, srtPrevisto, srtTmp])) {
                 if (ruta) try { fs.unlinkSync(ruta); } catch (e) {}

@@ -563,10 +563,13 @@ async function transcribir(traducir) {
     } catch (e) {
         if (operacionTranscripcion !== op || !contextoTranscripcionVigente(op)) return;
         const msg = (e && e.message) || '';
-        if (op.cancelada || /cancelad/i.test(msg)) {
+        if (op.cancelada) {
             mensaje('Transcripción cancelada.');
         } else {
-            mensaje('Error: ' + msg, true);
+            const abortoInesperado = /(?:^|:\s*)Transcripción cancelada\.?$/i.test(msg);
+            mensaje('Error: ' + (abortoInesperado
+                ? 'La transcripción se interrumpió sin una solicitud de cancelación del usuario.'
+                : msg), true);
             if (/cuota/i.test(msg)) abrirLicencia();
         }
     } finally {

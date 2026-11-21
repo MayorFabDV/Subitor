@@ -60,14 +60,13 @@ Después de importar puedes guardar/reabrir y exportar SRT o ASS con las opcione
 
 ## Verificación
 
-Las pruebas usan el runner integrado de Node (`node:test`). Última ejecución completa: **614 aprobadas, sin fallos ni omitidas**: las 524 anteriores y 90 de F17 (80 de rutas/opciones/IPC, 9 de autoridad y 1 integración de Electron). Se mantienen todos los casos y aserciones anteriores; sus hosts IPC simulados ahora proporcionan frames y medios autorizados con la guardia real. F12 también fue validado manualmente.
+Las pruebas usan el runner integrado de Node (`node:test`). Última ejecución completa: **631 aprobadas, sin fallos ni omitidas**: la base de 614 de auditoría/SRT, 9 de Fase 3, 7 regresiones de traducción/cancelación y 1 traducción con Whisper real. F12 también fue validado manualmente.
 
 Desde la raíz del repositorio, en Windows PowerShell 5.1:
 
 ```powershell
-# Suite completa de auditoría: F01–F17 e importación en el cabezal
+# Suite completa: auditoría, importación en el cabezal, UI y traducción real
 $pruebas = Get-ChildItem -LiteralPath ./scripts -Filter '*.test.cjs' |
-    Where-Object { $_.Name -match '^f(0[1-9]|1[0-7])-' -or $_.Name -match '^srt-playhead(-native)?\.test\.cjs$' } |
     ForEach-Object { $_.FullName }
 node --test --test-concurrency=1 --test-reporter=spec @pruebas
 
@@ -97,7 +96,15 @@ Las integraciones nativas requieren Windows y los ejecutables correspondientes: 
 
 F17 comprueba la ruta del modelo con `whisper-cli.exe` y `models/ggml-small.bin` instalados, pero usa un **doble de Whisper** para no cargar pesos ni ejecutar archivos manipulados. Electron, IPC, el protocolo, FFprobe y la extracción de un WAV temporal con FFmpeg son reales. Las junctions de prueba solo se crean en carpetas temporales propias. Se usa `--test-concurrency=1` para evitar contención entre las integraciones nativas: una ejecución concurrente previa tuvo dos timeouts y un fallo de runner; la suite completa pasó en serie sin eliminar casos ni ampliar plazos. Los escenarios de concurrencia internos de F08–F10 siguen ejecutándose y verificándose.
 
-La cifra de 614 corresponde a los 27 archivos de auditoría/SRT indicados arriba. Pruebas de otras fases, como `scripts/fase3-interaction.test.cjs`, no forman parte de esa base ni de la corrección F17.
+La cifra histórica de 614 corresponde a los 27 archivos de auditoría/SRT antes de estas regresiones. El comando completo incluye también `scripts/fase3-interaction.test.cjs` y `scripts/translation-native.test.cjs`.
+
+### Diagnóstico de «Traducir al inglés» y cancelaciones
+
+Se verificaron tres defectos de diagnóstico: el renderer clasificaba cualquier mensaje que contuviera `cancelad` como cancelación (incluso una ruta `Videos/cancelados`), un aborto no solicitado parecía una acción del usuario y el rechazo de autorización durante progreso perdía su causa al abortar Whisper. Ahora la cancelación solicitada se identifica por el estado de la operación, las interrupciones inesperadas se muestran como error y main conserva la causa IPC hasta terminar el subproceso y limpiar sus temporales.
+
+La transcripción captura sincrónicamente `sender`/`senderFrame` al recibir la solicitud. Cada revalidación sigue comprobando registro, frame principal vigente y URLs exactas. Una regresión simula que el getter del evento deja de exponer el frame; otra comprueba que sustituir el frame principal todavía aborta el trabajo. **No se reprodujo esa pérdida del getter en Electron real ni se confirmó como causa del incidente reportado.** Las pestañas de Fase 3 tampoco provocaron cancelaciones en los casos comprobados.
+
+`node --test --test-reporter=spec scripts/translation-native.test.cjs` genera voz española mediante SAPI y ejecuta un clic en Electron con IPC, FFmpeg, Whisper y el modelo small reales. Requiere Windows, una voz SAPI española, Electron y los binarios/modelo instalados; puede tardar varios minutos. Con `SUBITOR_CONSERVAR_TRAZA=1` conserva audio, traza y resultado en el temporal e imprime su ruta. La ejecución posterior a la corrección tradujo «El tren llega mañana a las ocho» como «The train arrives tomorrow at 8 o'clock», conservó Original, activó Traducción y no registró cancelaciones ni rechazos de autorización. Es una comprobación automatizada del flujo real, no una reproducción confirmada del fallo original.
 
 Para comprobar la función manualmente: inicia con `npm start`, importa un SRT normal, coloca el cabezal y agrega otro SRT; prueba Undo/Redo y ambas pistas, incluida Traducción vacía. Comprueba cancelación, archivo vacío e inválido, y termina guardando/reabriendo `.subito` y exportando SRT/ASS.
 
